@@ -20,6 +20,7 @@
 //! active = any process object P where IsRunningInput(P) == 1
 //!                                 and pid(P) != our pid
 //!                                 and bundle_id(P) is not one of our helpers
+//!                                 and bundle_id(P) is not a follower (CoreSpeech)
 //!                                 and executable(P) != our executable
 //!                                 and neither fact names a user-excluded app
 //! ```
@@ -184,7 +185,7 @@
 //!   Three states are kept distinct deliberately: a non-empty list, `devices=[]` (the HAL
 //!   answered "none") and `devices=? (status=n)` (the HAL refused). Measured: `com.apple.CoreSpeech`
 //!   reports `IsRunningInput=true` with `devices=[]`, and only while some other process holds
-//!   input -- a holder of *no* device, which the predicate counts today. That is the difference
+//!   input -- a holder of *no* device, which the predicate excludes as a follower. That is the difference
 //!   between a suspect and a phantom, and why a failed read must not print as an empty list.
 //! - `on-default=yes|no|unknown` says whether that set contains the current default input device,
 //!   which the summary line names again so a pasted log is self-explanatory. `unknown` covers the
@@ -891,6 +892,14 @@ impl State {
 /// long as we record. See the module docs for the hardware evidence.
 const OUR_HELPER_BUNDLE_IDS: &[&str] = &["com.apple.replayd"];
 
+/// Bundle ids that capture input only while some other process does, so never a meeting alone.
+///
+/// `com.apple.CoreSpeech` (`corespeechd`, Siri and dictation) reports `IsRunningInput = 1` only
+/// while another process holds input -- and meethook's own capture is such a process. Counted, it
+/// kept a session alive for hours after the meeting app had released the microphone, each
+/// sustaining the other. Excluding it costs nothing: the meeting app it followed holds input itself.
+const FOLLOWER_BUNDLE_IDS: &[&str] = &["com.apple.CoreSpeech"];
+
 /// What one capturing process means for the predicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bearing {
@@ -1206,6 +1215,9 @@ fn bearing(
     if bundle_id.is_some_and(|id| OUR_HELPER_BUNDLE_IDS.contains(&id)) {
         return Bearing::Excluded("captures on meethook's behalf");
     }
+    if bundle_id.is_some_and(|id| FOLLOWER_BUNDLE_IDS.contains(&id)) {
+        return Bearing::Excluded("captures only while another process does");
+    }
     if bundle_id.is_some_and(|id| exclusions.contains_bundle_id(id)) {
         return Bearing::Excluded("user-excluded bundle id");
     }
@@ -1409,7 +1421,7 @@ fn object_list_scoped(
 /// The three outcomes are kept distinct on purpose. `Ok(vec![])` is a real observed state --
 /// `com.apple.CoreSpeech` reports `IsRunningInput = 1` with an empty *input* device list, and
 /// only while some other process holds input -- i.e. a holder of no device at all, which the
-/// predicate counts today. That is a different fact from an `Err`, where the HAL has no such
+/// predicate excludes by bundle id. That is a different fact from an `Err`, where the HAL has no such
 /// property or will not answer, and collapsing them would lose exactly the discrimination this
 /// output exists to provide.
 fn process_input_devices(process: AudioObjectID) -> std::result::Result<Vec<AudioObjectID>, i32> {
@@ -1685,6 +1697,25 @@ mod tests {
             ),
             Bearing::Excluded(_)
         ));
+    }
+
+    #[test]
+    fn corespeech_following_our_capture_is_not_the_signal() {
+        // Observed on hardware: corespeechd held input only because meethook did, which kept a
+        // session recording for hours after Teams had released the microphone.
+        assert_eq!(
+            bearing(
+                Some(7651),
+                Some("com.apple.CoreSpeech"),
+                Some(Path::new(
+                    "/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd"
+                )),
+                OUR_PID,
+                Some(our_exe()),
+                no_exclusions(),
+            ),
+            Bearing::Excluded("captures only while another process does")
+        );
     }
 
     #[test]
