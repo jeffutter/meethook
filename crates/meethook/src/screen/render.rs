@@ -422,6 +422,7 @@ fn candidates(frame: &mut Frame, area: Rect, view: &View<'_>, theme: &Theme) {
     // than obeyed, which is the one thing about the mode that has to be visible.
     let title = match (view.mode, view.filter.is_empty()) {
         (Mode::Filter, _) => format!(" filter: {}_ ", view.filter),
+        (Mode::Name, _) => format!(" new name: {}_ ", view.filter),
         (Mode::Normal, true) => " resembles ".to_string(),
         (Mode::Normal, false) => format!(" filter: {} ", view.filter),
     };
@@ -468,7 +469,7 @@ fn candidate_line(candidate: &Candidate) -> Line<'static> {
 /// the same entry either way.
 fn new_person(view: &View<'_>) -> Vec<Span<'static>> {
     match view.filter.trim().is_empty() {
-        true => vec![Span::raw("+ somebody new (type a name first)").dim()],
+        true => vec![Span::raw("+ somebody new (press n to type a name)").dim()],
         false => {
             let typed = view.filter.trim().to_string();
             let note = match view.resolution {
@@ -1388,7 +1389,7 @@ mod tests {
     fn the_footer_advertises_the_assertion_key() {
         let idle = painted(130, 30, &Free, &[]).join("\n");
         assert!(
-            idle.contains("[Enter] choose | [a] assert | [m] mark"),
+            idle.contains("[Enter] choose | [n] new person | [a] assert | [m] mark"),
             "{idle}"
         );
     }
@@ -1862,7 +1863,9 @@ mod tests {
     fn the_footer_offers_the_guess_keys_only_where_they_work() {
         let live = guessed(140, 30, &Free, &[]).join("\n");
         assert!(
-            live.contains("[Enter] choose | [y] confirm | [r] reject | [a] assert"),
+            live.contains(
+                "[Enter] choose | [y] confirm | [r] reject | [n] new person | [a] assert"
+            ),
             "beside the choose slot they interact with\n{live}"
         );
 
@@ -1871,7 +1874,7 @@ mod tests {
         // the guess on screen stays unambiguous, so `r` remains.
         let typing = guessed(140, 30, &Free, &[Event::Filter('z')]).join("\n");
         assert!(
-            typing.contains("[Enter] choose | [r] reject | [n] new | [a] assert"),
+            typing.contains("[Enter] choose | [r] reject | [n] new person | [a] assert"),
             "{typing}"
         );
         assert!(
