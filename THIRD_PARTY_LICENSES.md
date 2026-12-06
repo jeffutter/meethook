@@ -7547,7 +7547,6 @@ Used by:
 
 Used by:
 - minijinja 3.1.0 (https://github.com/mitsuhiko/minijinja)
-- ring 0.17.14 (https://github.com/briansmith/ring)
 
 ```
                               Apache License
@@ -7759,6 +7758,7 @@ limitations under the License.
 
 Used by:
 - audio-codec-algorithms 0.8.1 (https://github.com/karip/audio-codec-algorithms)
+- aws-lc-sys 0.47.0 (https://github.com/aws/aws-lc-rs)
 - mach-sys 0.5.4 (https://github.com/delta4chat/mach)
 - ryu 1.0.23 (https://github.com/dtolnay/ryu)
 
@@ -7843,7 +7843,7 @@ limitations under the License.
 ## BSD 2-Clause "Simplified" License
 
 Used by:
-- zstd-sys 2.1.3+zstd.1.5.7 (https://github.com/gyscos/zstd-rs)
+- zstd-sys 2.2.0+zstd.1.6.0 (https://github.com/gyscos/zstd-rs)
 
 ```
 The decoders for legacy formats, in zstd/lib/legacy/, include code under the
@@ -7882,9 +7882,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## BSD 3-Clause "New" or "Revised" License
 
 Used by:
-- zstd-safe 8.3.0 (https://github.com/gyscos/zstd-rs)
-- zstd-sys 2.1.3+zstd.1.5.7 (https://github.com/gyscos/zstd-rs)
-- zstd 0.14.4 (https://github.com/gyscos/zstd-rs)
+- zstd-safe 8.4.0 (https://github.com/gyscos/zstd-rs)
+- zstd-sys 2.2.0+zstd.1.6.0 (https://github.com/gyscos/zstd-rs)
+- zstd 0.14.5 (https://github.com/gyscos/zstd-rs)
 
 ```
 BSD 3-Clause License
@@ -8007,6 +8007,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## BSD 3-Clause "New" or "Revised" License
 
 Used by:
+- aws-lc-sys 0.47.0 (https://github.com/aws/aws-lc-rs)
 - sonora-aec3 0.3.0 (https://github.com/dignifiedquire/sonora)
 
 ```
@@ -8224,29 +8225,6 @@ Used by:
 ## ISC License
 
 Used by:
-- ring 0.17.14 (https://github.com/briansmith/ring)
-
-```
-Copyright 2015-2025 Brian Smith.
-
-Permission to use, copy, modify, and/or distribute this software for any
-purpose with or without fee is hereby granted, provided that the above
-copyright notice and this permission notice appear in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
-WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
-SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
-OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
-CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-
-```
-
-================================================================================
-## ISC License
-
-Used by:
 - rustls-webpki 0.103.17 (https://github.com/rustls/webpki)
 
 ```
@@ -8269,6 +8247,25 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
+
+```
+
+================================================================================
+## ISC License
+
+Used by:
+- aws-lc-rs 1.19.0 (https://github.com/aws/aws-lc-rs)
+- aws-lc-sys 0.47.0 (https://github.com/aws/aws-lc-rs)
+
+```
+ISC License:
+
+Copyright (c) 2004-2010 by Internet Systems Consortium, Inc. ("ISC")
+Copyright (c) 1995-2003 by Internet Software Consortium
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL ISC BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ```
 
@@ -8725,7 +8722,7 @@ THE SOFTWARE.
 ## MIT License
 
 Used by:
-- hashbrown 0.17.1 (https://github.com/rust-lang/hashbrown)
+- hashbrown 0.17.2 (https://github.com/rust-lang/hashbrown)
 
 ```
 Copyright (c) 2016 Amanieu d'Antras
@@ -8795,7 +8792,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License
 
 Used by:
-- rustls 0.23.46 (https://github.com/rustls/rustls)
+- rustls 0.23.48 (https://github.com/rustls/rustls)
 
 ```
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -8972,7 +8969,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License
 
 Used by:
-- sha2 0.11.1 (https://github.com/RustCrypto/hashes)
+- sha2 0.11.3 (https://github.com/RustCrypto/hashes)
 
 ```
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -9114,7 +9111,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License
 
 Used by:
-- http 1.5.0 (https://github.com/hyperium/http)
+- http 1.6.0 (https://github.com/hyperium/http)
 
 ```
 Copyright (c) 2017 http-rs authors
@@ -9150,7 +9147,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 - signal-hook-mio 0.2.5 (https://github.com/vorner/signal-hook)
-- signal-hook-registry 1.4.8 (https://github.com/vorner/signal-hook)
+- signal-hook-registry 1.4.9 (https://github.com/vorner/signal-hook)
 - signal-hook 0.3.18 (https://github.com/vorner/signal-hook)
 
 ```
@@ -9362,42 +9359,6 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License
 
 Used by:
-- getrandom 0.2.17 (https://github.com/rust-random/getrandom)
-
-```
-Copyright (c) 2018-2024 The rust-random Project Developers
-Copyright (c) 2014 The Rust Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-================================================================================
-## MIT License
-
-Used by:
 - block-buffer 0.12.1 (https://github.com/RustCrypto/utils)
 
 ```
@@ -9539,7 +9500,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License
 
 Used by:
-- mach2 0.7.0 (https://github.com/JohnTitor/mach2)
+- mach2 0.8.0 (https://github.com/JohnTitor/mach2)
 
 ```
 Copyright (c) 2019 Nick Fitzgerald, 2021 Yuki Okushi
@@ -9668,7 +9629,7 @@ SOFTWARE.
 ## MIT License
 
 Used by:
-- litrs 1.0.1 (https://github.com/LukasKalbertodt/litrs)
+- litrs 1.1.0 (https://github.com/LukasKalbertodt/litrs)
 
 ```
 Copyright (c) 2020 Project Developers
@@ -9973,21 +9934,21 @@ SOFTWARE.
 ## MIT License
 
 Used by:
-- anstream 1.0.0 (https://github.com/rust-cli/anstyle.git)
-- anstyle-parse 1.0.0 (https://github.com/rust-cli/anstyle.git)
-- anstyle-query 1.1.5 (https://github.com/rust-cli/anstyle.git)
-- anstyle 1.0.14 (https://github.com/rust-cli/anstyle.git)
-- clap 4.6.8 (https://github.com/clap-rs/clap)
-- clap_builder 4.6.7 (https://github.com/clap-rs/clap)
-- clap_derive 4.6.8 (https://github.com/clap-rs/clap)
+- anstream 1.0.1 (https://github.com/rust-cli/anstyle.git)
+- anstyle-parse 1.0.1 (https://github.com/rust-cli/anstyle.git)
+- anstyle-query 1.1.6 (https://github.com/rust-cli/anstyle.git)
+- anstyle 1.0.15 (https://github.com/rust-cli/anstyle.git)
+- clap 4.6.10 (https://github.com/clap-rs/clap)
+- clap_builder 4.6.10 (https://github.com/clap-rs/clap)
+- clap_derive 4.6.9 (https://github.com/clap-rs/clap)
 - clap_lex 1.1.2 (https://github.com/clap-rs/clap)
-- colorchoice 1.0.5 (https://github.com/rust-cli/anstyle.git)
+- colorchoice 1.0.6 (https://github.com/rust-cli/anstyle.git)
 - is_terminal_polyfill 1.70.2 (https://github.com/polyfill-rs/is_terminal_polyfill)
 - serde_spanned 1.1.3 (https://github.com/toml-rs/toml)
-- toml 1.2.1+spec-1.1.0 (https://github.com/toml-rs/toml)
+- toml 1.2.3+spec-1.1.0 (https://github.com/toml-rs/toml)
 - toml_datetime 1.1.3+spec-1.1.0 (https://github.com/toml-rs/toml)
-- toml_edit 0.25.19+spec-1.1.0 (https://github.com/toml-rs/toml)
-- toml_parser 1.1.5+spec-1.1.0 (https://github.com/toml-rs/toml)
+- toml_edit 0.25.21+spec-1.1.0 (https://github.com/toml-rs/toml)
+- toml_parser 1.1.7+spec-1.1.0 (https://github.com/toml-rs/toml)
 
 ```
 Copyright (c) Individual contributors
@@ -10051,7 +10012,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License
 
 Used by:
-- ureq-proto 0.7.1 (https://github.com/algesten/ureq-proto)
+- ureq-proto 0.7.2 (https://github.com/algesten/ureq-proto)
 
 ```
 Copyright 2022 Martin Algesten
@@ -10068,8 +10029,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ## MIT License
 
 Used by:
-- zerocopy-derive 0.8.63 (https://github.com/google/zerocopy)
-- zerocopy 0.8.63 (https://github.com/google/zerocopy)
+- zerocopy-derive 0.8.66 (https://github.com/google/zerocopy)
+- zerocopy 0.8.66 (https://github.com/google/zerocopy)
 
 ```
 Copyright 2023 The Fuchsia Authors
@@ -10281,7 +10242,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ## MIT License
 
 Used by:
-- ureq 3.5.2 (https://github.com/algesten/ureq)
+- ureq 3.6.0 (https://github.com/algesten/ureq)
 
 ```
 MIT License
@@ -10758,8 +10719,8 @@ SOFTWARE.
 ## MIT License
 
 Used by:
-- anyhow 1.0.104 (https://github.com/dtolnay/anyhow)
-- ctrlc 3.5.3 (https://github.com/Detegr/rust-ctrlc.git)
+- anyhow 1.0.105 (https://github.com/dtolnay/anyhow)
+- ctrlc 3.5.4 (https://github.com/Detegr/rust-ctrlc.git)
 - dyn-clone 1.0.20 (https://github.com/dtolnay/dyn-clone)
 - fastrand 2.5.0 (https://github.com/smol-rs/fastrand)
 - indoc 2.0.8 (https://github.com/dtolnay/indoc)
@@ -10769,7 +10730,7 @@ Used by:
 - num_enum_derive 0.7.6 (https://github.com/illicitonion/num_enum)
 - once_cell 1.21.4 (https://github.com/matklad/once_cell)
 - paste 1.0.15 (https://github.com/dtolnay/paste)
-- pin-project-lite 0.2.17 (https://github.com/taiki-e/pin-project-lite)
+- pin-project-lite 0.2.19 (https://github.com/taiki-e/pin-project-lite)
 - portable-atomic 1.15.0 (https://github.com/taiki-e/portable-atomic)
 - proc-macro-crate 3.5.0 (https://github.com/bkchr/proc-macro-crate)
 - proc-macro2 1.0.107 (https://github.com/dtolnay/proc-macro2)
@@ -10780,7 +10741,7 @@ Used by:
 - serde 1.0.229 (https://github.com/serde-rs/serde)
 - serde_core 1.0.229 (https://github.com/serde-rs/serde)
 - serde_derive 1.0.229 (https://github.com/serde-rs/serde)
-- serde_json 1.0.154 (https://github.com/serde-rs/json)
+- serde_json 1.0.156 (https://github.com/serde-rs/json)
 - syn 2.0.119 (https://github.com/dtolnay/syn)
 - syn 3.0.10 (https://github.com/dtolnay/syn)
 - thiserror-impl 2.0.21 (https://github.com/dtolnay/thiserror)
@@ -10820,7 +10781,7 @@ DEALINGS IN THE SOFTWARE.
 ## MIT License
 
 Used by:
-- allocator-api2 0.2.21 (https://github.com/zakarumych/allocator-api2)
+- allocator-api2 0.2.22 (https://github.com/zakarumych/allocator-api2)
 
 ```
 Permission is hereby granted, free of charge, to any
@@ -10913,10 +10874,10 @@ SOFTWARE.
 
 Used by:
 - aho-corasick 1.1.5 (https://github.com/BurntSushi/aho-corasick)
-- byteorder 1.5.0 (https://github.com/BurntSushi/byteorder)
-- jiff-core 1.0.1 (https://github.com/BurntSushi/jiff)
-- jiff 1.0.1 (https://github.com/BurntSushi/jiff)
-- memchr 2.8.3 (https://github.com/BurntSushi/memchr)
+- byteorder 1.5.1 (https://github.com/BurntSushi/byteorder)
+- jiff-core 1.1.0 (https://github.com/BurntSushi/jiff)
+- jiff 1.1.0 (https://github.com/BurntSushi/jiff)
+- memchr 2.8.4 (https://github.com/BurntSushi/memchr)
 
 ```
 The MIT License (MIT)
@@ -10986,6 +10947,38 @@ The MIT License (MIT)
 Copyright (c) 2015 Danny Guo
 Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
 Copyright (c) 2018 Akash Kurdekar
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+================================================================================
+## MIT License
+
+Used by:
+- aws-lc-sys 0.47.0 (https://github.com/aws/aws-lc-rs)
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2015-2020 the fiat-crypto authors (see
+https://github.com/mit-plv/fiat-crypto/blob/master/AUTHORS).
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -11110,7 +11103,7 @@ SOFTWARE.
 ## MIT License
 
 Used by:
-- console 0.16.6 (https://github.com/console-rs/console)
+- console 0.16.7 (https://github.com/console-rs/console)
 - indicatif 0.18.6 (https://github.com/console-rs/indicatif)
 
 ```

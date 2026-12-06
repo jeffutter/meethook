@@ -26,7 +26,7 @@ version = "0.5.4"
 edition = "2024"
 # 1.92 because `ort` rc.15 declares that floor (`ropus` alone needs 1.88), so an older toolchain can no longer
 # build this workspace and saying otherwise would be a false claim rather than a conservative
-# one. The devShell pins 1.97, so nothing observable changes here.
+# one. The devShell pins 1.100, so nothing observable changes here.
 rust-version = "1.92"
 publish = false
 license = "MIT"
