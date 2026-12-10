@@ -10741,6 +10741,7 @@ Used by:
 - objc2-metal 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2-quartz-core 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2-screen-capture-kit 0.3.2 (https://github.com/madsmtm/objc2)
+- objc2-service-management 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2-uniform-type-identifiers 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2 0.6.5 (https://github.com/madsmtm/objc2)
 - wide 0.7.33 (https://github.com/Lokathor/wide)
