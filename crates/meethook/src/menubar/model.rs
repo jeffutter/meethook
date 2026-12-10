@@ -77,6 +77,12 @@ impl LoginItem {
     pub fn enabled(self) -> bool {
         self != LoginItem::Unavailable
     }
+
+    /// Records `now` as what is on screen and returns it only if that differs from what was
+    /// painted before (or nothing was painted yet), so the caller touches AppKit only on a change.
+    pub fn to_paint(painted: &mut Option<LoginItem>, now: LoginItem) -> Option<LoginItem> {
+        (painted.replace(now) != Some(now)).then_some(now)
+    }
 }
 
 /// The longest one-line problem the menu shows, in characters.
@@ -1357,5 +1363,23 @@ mod tests {
         assert!(!LoginItem::Unavailable.enabled());
         assert!(LoginItem::NeedsApproval.title().contains("approve"));
         assert_eq!(LoginItem::On.title(), LoginItem::Off.title());
+    }
+
+    #[test]
+    fn the_login_item_repaints_when_the_system_changes_without_a_click() {
+        let mut painted = None;
+        // First tick paints whatever the system says, even Off.
+        assert_eq!(
+            LoginItem::to_paint(&mut painted, LoginItem::Off),
+            Some(LoginItem::Off)
+        );
+        // Unchanged ticks paint nothing.
+        assert_eq!(LoginItem::to_paint(&mut painted, LoginItem::Off), None);
+        // Changed in System Settings: the next tick repaints.
+        assert_eq!(
+            LoginItem::to_paint(&mut painted, LoginItem::On),
+            Some(LoginItem::On)
+        );
+        assert_eq!(LoginItem::to_paint(&mut painted, LoginItem::On), None);
     }
 }

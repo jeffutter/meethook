@@ -143,6 +143,7 @@ define_class!(
         fn did_finish_launching(&self, _: &NSNotification) {
             let ui = self.build_ui();
             let _ = self.ivars().ui.set(ui);
+            self.paint_login_item();
             self.start_listening();
             self.start_ticking();
         }
@@ -173,7 +174,6 @@ define_class!(
                 return NSApplicationTerminateReply::TerminateLater;
             }
             self.catch_up();
-            self.paint_login_item();
             // A transcription never holds a quit up; only the recorder does.
             self.ivars().state.borrow_mut().transcribe.take();
             let must_wait = self.ivars().state.borrow().model.quit_must_wait();
@@ -461,6 +461,8 @@ impl Delegate {
             catch_up_transcribe(&self.ivars().paths, model, transcribe, counted_at);
         }
         self.paint();
+        // Read from the system every tick: System Settings can change it behind our back.
+        self.paint_login_item();
     }
 
     /// Shows the system's login-item state on its menu item, if that changed.
@@ -468,10 +470,12 @@ impl Delegate {
         let Some(ui) = self.ivars().ui.get() else {
             return;
         };
-        let now = login_item();
-        if ui.login_painted.replace(Some(now)) == Some(now) {
+        let mut painted = ui.login_painted.get();
+        let to_paint = LoginItem::to_paint(&mut painted, login_item());
+        ui.login_painted.set(painted);
+        let Some(now) = to_paint else {
             return;
-        }
+        };
         ui.launch_at_login
             .setTitle(&NSString::from_str(now.title()));
         ui.launch_at_login.setEnabled(now.enabled());
