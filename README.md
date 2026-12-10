@@ -47,11 +47,11 @@ in a browser would be blocked.
 With home-manager, add `inputs.meethook.packages.${pkgs.system}.meethook-app` to `home.packages`; it lands in
 `~/Applications/Home Manager Apps` the way other Nix-installed apps do. The prompts then name Meethook.
 
-**Pin the flake input to `main`, not to a release tag.** The flake fetches the signed zip by hash,
-and that hash does not exist until the tag has been built, so a tag's own flake cannot contain it.
-CD commits the hash to `main` right after publishing (`chore: pin Meethook.app vX.Y.Z`), so use
-`github:jeffutter/meethook` (main) or that commit's hash, and `nix flake update meethook` to move
-to a new release.
+**Pin the flake input to the `-nix` tag, e.g. `github:jeffutter/meethook/v1.2.3-nix`.** The flake
+fetches the signed zip by hash, and that hash does not exist until the `v1.2.3` tag has been built,
+so that tag's own flake cannot contain it. CD adds one commit on top of it that records the hash and
+tags it `v1.2.3-nix`; the source is otherwise identical. `main` keeps an empty hash, so
+`meethook-app` does not build there. Change the tag in your flake input to move to a new release.
 
 `meethook-app-unsigned` builds the app locally with an ad-hoc signature. macOS identifies that by
 the hash of the build, so the permissions must be granted again after every update. It builds
@@ -549,9 +549,9 @@ sessions, and more).
    `Meethook.app`, signs it with `scripts/sign-app.sh`, and fails if its designated requirement is not
    `identifier "com.jeffutter.meethook" and certificate leaf = H"<sha1 of nix/signing/meethook-codesign.pem>"`
    (`scripts/verify-app.sh`). The release gets `Meethook-vX.Y.Z-macos-arm64.zip`.
-3. The `pin-app` job writes that zip's URL and hash to `nix/app-release.json` and pushes the commit to
-   `main`. If `main` is branch protected, add a token that may push there as the `PIN_APP_TOKEN` secret.
-   Until the first pin, `.#meethook-app` fails with a message saying so.
+3. The `pin-app` job writes that zip's URL and hash to `nix/app-release.json` in a commit on top of the
+   tagged one, tags it `vX.Y.Z-nix` and pushes only the tag. Nothing is pushed to `main`, so branch
+   protection is not involved. `.#meethook-app` fails on `main` with a message saying so.
 
 Without the signing secrets (a fork, say) CD skips the app, the pin and the signed check; the CLI
 release is unaffected.

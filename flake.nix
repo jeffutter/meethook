@@ -252,9 +252,9 @@
           # signed zip, and `dontStrip`/`dontFixup` keep Nix from touching the sealed bundle.
           #
           # nix/app-release.json holds the zip's URL and hash. The hash does not exist until the
-          # tag has been built, so CD's `pin-app` job commits it to main afterwards; pin
-          # home-manager to main or to that commit, not to the tag (README, "Releasing"). An
-          # empty `hash` means no signed release has been pinned yet.
+          # tag has been built, so CD's `pin-app` job commits it on top of the tagged commit and
+          # tags that vX.Y.Z-nix; pin home-manager to that tag (README, "Releasing"). main keeps
+          # an empty `hash` on purpose, so `meethook-app` does not build there.
           #
           # `meethook-app-unsigned` is the local build: ad-hoc signed, which macOS identifies by
           # the hash of this build, so grants must be repeated after every update. It copies the
@@ -285,7 +285,7 @@
             else
               pkgs.runCommand "Meethook.app-not-pinned" { } ''
                 echo "nix/app-release.json has no hash: no signed Meethook.app release has been pinned yet." >&2
-                echo "Use .#meethook-app-unsigned, or a main that includes a 'chore: pin Meethook.app' commit." >&2
+                echo "Use .#meethook-app-unsigned, or a vX.Y.Z-nix tag." >&2
                 exit 1
               '';
           meethook-app-unsigned = pkgs.runCommand "Meethook.app"
