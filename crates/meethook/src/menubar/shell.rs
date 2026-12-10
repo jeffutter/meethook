@@ -106,6 +106,8 @@ struct Ui {
     overrun: Retained<NSMenuItem>,
     start_stop: Retained<NSMenuItem>,
     stop_recording: Retained<NSMenuItem>,
+    /// Takes `stop_recording`'s place after a hand stop while the call is still up.
+    resume_recording: Retained<NSMenuItem>,
     /// What is attached, a disabled label.
     meeting_line: Retained<NSMenuItem>,
     /// Opens the offers and the removal.
@@ -228,6 +230,13 @@ define_class!(
         fn stop_recording(&self, _: Option<&AnyObject>) {
             if let Some((run, _)) = &self.ivars().state.borrow().run {
                 run.stop_recording();
+            }
+        }
+
+        #[unsafe(method(resumeRecording:))]
+        fn resume_recording(&self, _: Option<&AnyObject>) {
+            if let Some((run, _)) = &self.ivars().state.borrow().run {
+                run.resume_recording();
             }
         }
 
@@ -511,6 +520,11 @@ impl Delegate {
         ui.start_stop.setEnabled(view.start_stop_enabled);
         paint_transcribe(ui, &view.transcribe);
         ui.stop_recording.setEnabled(view.stop_recording_enabled);
+        ui.stop_recording.setHidden(!view.stop_recording_enabled);
+        ui.resume_recording
+            .setEnabled(view.resume_recording_enabled);
+        ui.resume_recording
+            .setHidden(!view.resume_recording_enabled);
         if meeting_changed {
             self.paint_meeting(ui, &view.meeting);
         }
@@ -599,6 +613,7 @@ impl Delegate {
             overrun: label(),
             start_stop: self.item("", Some(sel!(startOrStop:)), ""),
             stop_recording: self.item("Stop This Recording", Some(sel!(stopRecording:)), ""),
+            resume_recording: self.item("Resume Recording", Some(sel!(resumeRecording:)), ""),
             meeting_line: label(),
             meeting_menu: self.item("Change Meeting", None, ""),
             meeting_sep: NSMenuItem::separatorItem(mtm),
@@ -641,6 +656,7 @@ impl Delegate {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&ui.start_stop);
         menu.addItem(&ui.stop_recording);
+        menu.addItem(&ui.resume_recording);
         menu.addItem(&ui.meeting_sep);
         menu.addItem(&ui.meeting_line);
         menu.addItem(&ui.meeting_menu);

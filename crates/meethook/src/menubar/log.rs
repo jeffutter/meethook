@@ -99,6 +99,7 @@ pub(crate) fn note_line(note: &Note) -> Option<String> {
         | Note::MeetingOffered { .. }
         | Note::MeetingSettled { .. }
         | Note::MeetingCleared
+        | Note::Resumable(_)
         | Note::RosterAttached { .. }
         | Note::Recorded { .. }
         | Note::ActivityDebug(_) => None,

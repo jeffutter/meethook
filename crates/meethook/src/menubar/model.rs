@@ -108,7 +108,12 @@ pub(crate) struct MenuView {
     pub icon: Icon,
     pub start_stop: StartStop,
     pub start_stop_enabled: bool,
+    /// Stop This Recording is shown (and enabled) only while a session is recording; the two
+    /// items below never show together, and with neither the menu has no per-recording item.
     pub stop_recording_enabled: bool,
+    /// Resume Recording takes Stop This Recording's place after a hand stop while the call is
+    /// still up.
+    pub resume_recording_enabled: bool,
     pub meeting: MeetingView,
     pub transcribe: TranscribeView,
 }
@@ -482,6 +487,7 @@ impl MenuModel {
                 start_stop: StartStop::Start,
                 start_stop_enabled: true,
                 stop_recording_enabled: false,
+                resume_recording_enabled: false,
                 meeting: MeetingView::default(),
                 transcribe: self.transcribe_view(now),
             },
@@ -498,6 +504,7 @@ impl MenuModel {
                     start_stop: StartStop::Stop,
                     start_stop_enabled: !live.stopping,
                     stop_recording_enabled: !live.stopping && live.status.can_stop_session(),
+                    resume_recording_enabled: !live.stopping && live.status.can_resume_recording(),
                     meeting: live.meeting_view(),
                     transcribe: self.transcribe_view(now),
                 }
@@ -731,6 +738,40 @@ mod tests {
             shown(&m, t),
             row("Listening", Icon::Listening, Stop, true, false)
         );
+    }
+
+    /// Stop This Recording while recording, Resume Recording after a hand stop while the call is
+    /// up, and neither otherwise.
+    #[test]
+    fn stop_and_resume_recording_swap_and_never_show_together() {
+        let t = Instant::now();
+        let items = |m: &MenuModel| {
+            let v = m.view(t);
+            (v.stop_recording_enabled, v.resume_recording_enabled)
+        };
+
+        let mut m = MenuModel::new();
+        assert_eq!(items(&m), (false, false), "off");
+        m.run_started();
+        m.note(&Note::Watching, t);
+        assert_eq!(
+            items(&m),
+            (false, false),
+            "watching, nothing stopped by hand"
+        );
+        m.note(&started(1), t);
+        assert_eq!(items(&m), (true, false), "recording");
+        m.note(&Note::Stopping, t);
+        assert_eq!(items(&m), (false, false), "finalizing");
+        m.note(&recorded(1, None), t);
+        m.note(&Note::Watching, t);
+        m.note(&Note::Resumable(true), t);
+        assert_eq!(items(&m), (false, true), "hand-stopped with the call up");
+        m.note(&Note::Resumable(false), t);
+        assert_eq!(items(&m), (false, false), "the call ended");
+        m.note(&Note::Resumable(true), t);
+        m.note(&started(2), t);
+        assert_eq!(items(&m), (true, false), "resumed as a new session");
     }
 
     #[test]

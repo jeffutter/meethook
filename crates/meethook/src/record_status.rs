@@ -117,6 +117,9 @@ pub(crate) struct RunStatus {
     /// guess or a pick. Set by the run's [`Note::MeetingCleared`], not by the request, so a
     /// removal the run drops never reads as one; undone by a later pick.
     pub cleared: bool,
+    /// A hand-stopped call may still be up, so recording can be asked for again. Set by
+    /// [`Note::Resumable`], cleared by anything that starts or settles a session.
+    pub resumable: bool,
     /// Stderr-class notes, in order. Held rather than shown on arrival: the full-screen frame
     /// cannot print over its alternate screen, and says them once the terminal is back.
     pub trouble: Vec<String>,
@@ -140,7 +143,9 @@ impl RunStatus {
                 self.phase = Phase::Idle;
                 self.notice = Some(WATCHING.to_string());
             }
+            Note::Resumable(resumable) => self.resumable = *resumable,
             Note::AlreadyActive => {
+                self.resumable = false;
                 self.phase = Phase::Beginning;
                 self.notice = Some(ALREADY_ACTIVE.to_string());
             }
@@ -159,6 +164,7 @@ impl RunStatus {
                     speaker_rate: *speaker_rate,
                 });
                 self.phase = Phase::Recording;
+                self.resumable = false;
                 self.notice = None;
                 // A new session starts before its own offers have arrived, and showing the
                 // predecessor's in the meantime would mislabel it.
@@ -204,6 +210,7 @@ impl RunStatus {
                 });
             }
             Note::NoNewSession => {
+                self.resumable = false;
                 self.phase = Phase::Idle;
                 self.notice = Some(NO_NEW_SESSION.to_string());
             }
@@ -220,11 +227,13 @@ impl RunStatus {
                 });
                 self.session = None;
                 self.phase = Phase::Idle;
+                self.resumable = false;
                 // The outcome lives in `last.meeting` now; the offers die with the session
                 // rather than lingering over an idle run.
                 self.forget_meeting();
             }
             Note::GivingUp(attempts) => {
+                self.resumable = false;
                 self.phase = Phase::Idle;
                 // The trailing newline is a print concern, not a notice concern.
                 self.notice = Some(giving_up_line(*attempts).trim_end().to_string());
@@ -261,6 +270,13 @@ impl RunStatus {
     /// so this keeps the channel clean and the hint honest rather than preventing a fault.
     pub fn can_stop_session(&self) -> bool {
         self.phase == Phase::Recording
+    }
+
+    /// Whether Resume Recording is on offer: the run is idle after a hand stop and has not
+    /// seen the call end since. The mirror of [`RunStatus::can_stop_session`]; a request made
+    /// when the call has in fact ended is refused by the loop, which asks the watcher.
+    pub fn can_resume_recording(&self) -> bool {
+        self.phase == Phase::Idle && self.resumable
     }
 
     /// Whether a meeting removal is on offer: a session is recording and its meeting is not
@@ -423,6 +439,41 @@ mod tests {
         assert!(
             !s.can_stop_session(),
             "back to watching, with nothing on the next call yet"
+        );
+    }
+
+    /// Resume is offered only after a hand stop, while idle, until the call is seen to end or a
+    /// new session opens.
+    #[test]
+    fn resume_is_offered_only_between_a_hand_stop_and_the_next_session_or_call_end() {
+        let mut s = RunStatus::default();
+        assert!(!s.can_resume_recording(), "nothing was stopped by hand");
+
+        s.apply(&started(1));
+        assert!(
+            !s.can_resume_recording(),
+            "recording: Stop is on offer instead"
+        );
+        s.apply(&Note::Stopping);
+        s.apply(&recorded(1, None));
+        s.apply(&Note::Watching);
+        s.apply(&Note::Resumable(true));
+        assert!(
+            s.can_resume_recording(),
+            "a hand-stopped call may still be up"
+        );
+
+        s.apply(&Note::Resumable(false));
+        assert!(!s.can_resume_recording(), "the call ended");
+
+        s.apply(&Note::Resumable(true));
+        s.apply(&started(2));
+        assert!(!s.can_resume_recording(), "a new session is live");
+        s.apply(&Note::Stopping);
+        s.apply(&recorded(2, None));
+        assert!(
+            !s.can_resume_recording(),
+            "a finish alone is not a hand stop"
         );
     }
 

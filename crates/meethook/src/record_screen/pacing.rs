@@ -63,6 +63,7 @@ fn classify(note: &Note) -> Class {
         | Note::MeetingOffered { .. }
         | Note::MeetingSettled { .. }
         | Note::MeetingCleared
+        | Note::Resumable(_)
         | Note::RosterAttached { .. }
         | Note::Recorded { .. }
         | Note::Overrun { .. }

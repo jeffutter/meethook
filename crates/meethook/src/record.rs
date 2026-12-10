@@ -219,6 +219,13 @@ pub(crate) enum Event {
     /// merge bugs the run does not need. No `Meeting` crosses it either: the invite content
     /// stays out of the frame's reach by construction.
     RosterEdited(RosterEdit),
+    /// Record the call that is up right now, after a hand stop. A request, not an edge: the
+    /// microphone is still held, so no [`Event::Started`] will come, and the idle wait asks the
+    /// watcher's `recheck` whether a call is really up before it opens a session. Only the
+    /// idle wait acts on it; a press while a session is live, starting or finalizing changes
+    /// nothing. Stop This Recording still never restarts by itself (MH-15.13) -- this is the
+    /// way to ask.
+    ResumeRecording,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -367,6 +374,10 @@ pub(crate) enum Note {
     Watching,
     /// A call was already in progress when the process started, so recording began at once.
     AlreadyActive,
+    /// Whether a hand-stopped call may still be up and so can be resumed. `true` right after
+    /// a hand stop, `false` when the idle wait sees the call end or refuses a resume. Frame-only;
+    /// composes to nothing for the same reason [`Note::MeetingOffered`] does.
+    Resumable(bool),
     /// A session opened: its id, directory, and the rates both engines actually came up at.
     SessionStarted {
         id: SessionId,
@@ -494,6 +505,7 @@ impl Note {
             Note::MeetingOffered { .. }
             | Note::MeetingSettled { .. }
             | Note::MeetingCleared
+            | Note::Resumable(_)
             | Note::RosterAttached { .. } => String::new(),
             Note::Recorded {
                 id,
@@ -1263,7 +1275,11 @@ fn record_loop(
         if !already_active {
             match rx.recv() {
                 Ok(Event::Started) => {}
-                Ok(Event::Stopped) => continue,
+                // The call ended, so there is nothing left to resume.
+                Ok(Event::Stopped) => {
+                    sink.note(Note::Resumable(false));
+                    continue;
+                }
                 // A swap between calls is nothing to do: the next session opens the input
                 // device afresh, so it already records from the new one. It emphatically must
                 // not fall through to the arm below, which would end the recorder outright
@@ -1279,6 +1295,14 @@ fn record_loop(
                 // stray press must not fall into the arm below, which would have quitting be
                 // what a mispress costs.
                 Ok(Event::StopSession) => continue,
+                // A request to record the call that is up now. Asked of the world, not
+                // assumed: a resume that arrives after the call ended opens no session.
+                Ok(Event::ResumeRecording) => {
+                    if !recheck() {
+                        sink.note(Note::Resumable(false));
+                        continue;
+                    }
+                }
                 Ok(Event::Interrupt) | Err(_) => break,
             }
         }
@@ -1415,6 +1439,8 @@ fn record_loop(
                 // decided this call is over, which outranks whatever the microphone could still
                 // be reporting -- the runaway case is precisely a process that keeps reporting.
                 Ok(Event::StopSession) => break Recording::StoppedByUser,
+                // A session is live: there is nothing to resume.
+                Ok(Event::ResumeRecording) => {}
                 // The safety net, and the only reason this wait has a timeout at all. A
                 // release edge can be lost outright -- the recomputation behind a
                 // notification reads a world that can move under it -- and once the machine
@@ -1503,7 +1529,13 @@ fn record_loop(
             // Not the device-change arm's `recheck()`-and-reopen -- the counted process is
             // usually still holding the microphone in the case this key exists for, so opening
             // a session again at once would make the key look like it did nothing.
-            Recording::Ended | Recording::StoppedByUser => sink.note(Note::Watching),
+            Recording::Ended => sink.note(Note::Watching),
+            // Same landing, plus a report that a call may still be up: the frames use it to
+            // offer Resume Recording. The loop itself never consumes it.
+            Recording::StoppedByUser => {
+                sink.note(Note::Watching);
+                sink.note(Note::Resumable(true));
+            }
             // The level, recomputed from the world, is what keeps a swap that coincides with
             // the call ending from opening a session for a call that is already over. When it
             // is still up, `already_active` is exactly the "record without waiting for a start
@@ -1620,6 +1652,8 @@ fn begin(
             // Abandoning here would throw away a call the user may still want recorded, on the
             // strength of a keypress made a moment before the session the user meant came up.
             Ok(Event::StopSession) => {}
+            // A session is already on its way up; nothing to resume.
+            Ok(Event::ResumeRecording) => {}
             Err(RecvTimeoutError::Timeout) => {
                 // The stop edge can be missed outright, so the level is recomputed from the
                 // world here rather than inferred from the absence of a message. It has to
@@ -1689,6 +1723,8 @@ fn await_end(rx: &dyn Events, grace: Duration) -> Outcome {
             // session over". The hand stop that matters -- the one taken while the session is
             // live -- never gets here.
             Ok(Event::StopSession) => {}
+            // The session is still live (just ending): nothing to resume.
+            Ok(Event::ResumeRecording) => {}
             Err(RecvTimeoutError::Timeout) => return Outcome::CallEnded,
             // Every sender is gone, so nothing can resume this session. Finalizing is the
             // only outcome that does not lose the audio already captured.
@@ -2658,6 +2694,117 @@ mod tests {
             rx.elapsed() >= SETTLE,
             "the loop returned on the hand stop, not on the interrupt"
         );
+    }
+
+    /// The point of Resume Recording: after a hand stop the call still holds the microphone, so
+    /// no start edge comes, and the request alone opens the next session. The notes say
+    /// "resumable" after the stop and nothing of it once the new session is live.
+    #[test]
+    fn a_resume_after_a_hand_stop_records_the_rest_of_the_call() {
+        let (_tx, rx) = script(vec![
+            (BLIP, Event::Started),
+            (BLIP, Event::StopSession),
+            (SETTLE, Event::ResumeRecording),
+            (SETTLE, Event::Interrupt),
+        ]);
+
+        let mut capture = FakeCapture::default();
+        let notes = run_noted(&rx, &mut capture, &|| true, false);
+
+        assert_eq!(capture.calls, ["start", "finish", "start", "finish"]);
+        let resumable: Vec<bool> = notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::Resumable(r) => Some(*r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(resumable, [true], "offered once, after the hand stop");
+    }
+
+    /// Stop This Recording alone never restarts by itself while the call is up (MH-15.13): only
+    /// the request does.
+    #[test]
+    fn a_hand_stop_alone_does_not_restart_while_the_call_is_up() {
+        let (_tx, rx) = script(vec![
+            (BLIP, Event::Started),
+            (BLIP, Event::StopSession),
+            (SETTLE, Event::Interrupt),
+        ]);
+
+        let mut capture = FakeCapture::default();
+        run(&rx, &mut capture, &|| true, false);
+
+        assert_eq!(capture.calls, ["start", "finish"]);
+    }
+
+    /// A resume that arrives after the call ended opens no session and withdraws the offer; the
+    /// loop stays idle rather than quitting.
+    #[test]
+    fn a_resume_with_no_call_opens_nothing() {
+        let (_tx, rx) = script(vec![
+            (BLIP, Event::Started),
+            (BLIP, Event::StopSession),
+            (SETTLE, Event::ResumeRecording),
+            (SETTLE, Event::Interrupt),
+        ]);
+
+        let mut capture = FakeCapture::default();
+        // The recheck is only asked for the resume here; the call is over by then.
+        let notes = run_noted(&rx, &mut capture, &|| false, false);
+
+        assert_eq!(capture.calls, ["start", "finish"]);
+        assert!(
+            matches!(notes.last(), Some(Note::Resumable(false))),
+            "the refused resume withdraws the offer"
+        );
+        assert!(rx.elapsed() >= SETTLE, "the loop quit on the resume");
+    }
+
+    /// A resume with nothing ever recorded, or with the call seen to end, opens nothing.
+    #[test]
+    fn a_resume_while_idle_opens_nothing() {
+        let (_tx, rx) = script(vec![
+            (BLIP, Event::ResumeRecording),
+            (SETTLE, Event::Interrupt),
+        ]);
+
+        let mut capture = FakeCapture::default();
+        run(&rx, &mut capture, &|| false, false);
+
+        assert!(capture.calls.is_empty(), "{:?}", capture.calls);
+    }
+
+    /// The call ending in idle clears the offer, so the menu stops showing Resume Recording.
+    #[test]
+    fn the_call_ending_withdraws_the_resume_offer() {
+        let (_tx, rx) = script(vec![
+            (BLIP, Event::Started),
+            (BLIP, Event::StopSession),
+            (SETTLE, Event::Stopped),
+            (SETTLE, Event::Interrupt),
+        ]);
+
+        let mut capture = FakeCapture::default();
+        let notes = run_noted(&rx, &mut capture, &|| true, false);
+
+        assert!(matches!(notes.last(), Some(Note::Resumable(false))));
+        assert_eq!(capture.calls, ["start", "finish"]);
+    }
+
+    /// A press during a live session changes nothing: one session, ended by the call.
+    #[test]
+    fn a_resume_during_a_live_session_is_ignored() {
+        let (_tx, rx) = script(vec![
+            (BLIP, Event::Started),
+            (BLIP, Event::ResumeRecording),
+            (SETTLE, Event::Interrupt),
+        ]);
+
+        let mut capture = FakeCapture::default();
+        run(&rx, &mut capture, &|| true, false);
+
+        assert_eq!(capture.calls, ["start", "finish"]);
     }
 
     /// During a start retry there is no session yet to end, so the press is dropped and the

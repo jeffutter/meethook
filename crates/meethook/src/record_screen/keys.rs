@@ -38,6 +38,10 @@ pub enum Action {
     /// crosses as an `Event::StopSession`. Deliberately not `Interrupt` - "end this recording"
     /// and "quit" are two different questions.
     StopSession,
+    /// Record the call that is up right now after a hand stop: crosses as an
+    /// `Event::ResumeRecording`. Shares `r` with the roster, which is only live while a session
+    /// records, where this is not.
+    ResumeRecording,
     /// Open the meeting selector. Allowed even with an empty list: that is the degraded view,
     /// and the frame says nothing is offered rather than hiding the key.
     OpenSelector,
@@ -176,6 +180,13 @@ fn table() -> Vec<Binding<Action>> {
             "end this session",
             "End this session and keep watching",
         ),
+        b(
+            n,
+            ch('r'),
+            A::ResumeRecording,
+            "resume recording",
+            "Record the call that is still up after a hand stop",
+        ),
         b(n, ch('?'), A::Help, "help", "Show this help"),
         // Selector.
         b(s, ch('j'), A::Next, "down", "Move down"),
@@ -312,6 +323,7 @@ fn live(state: &State, binding: &Binding<Action>) -> bool {
     let roster_rows = state.roster.as_ref().is_some_and(|r| !r.is_empty());
     match binding.action {
         Action::StopSession => state.status.can_stop_session() && state.editing.is_none(),
+        Action::ResumeRecording => state.status.can_resume_recording() && state.editing.is_none(),
         Action::ClearMeeting => state.status.can_clear_meeting(),
         Action::OpenSelector => state.status.phase == Phase::Recording,
         Action::OpenRoster => state.status.phase == Phase::Recording && state.roster.is_some(),
@@ -662,6 +674,31 @@ mod tests {
                 .hints(&state)
                 .iter()
                 .any(|h| h.label == "end this session")
+        );
+    }
+
+    /// Resume Recording is bound and advertised only while idle after a hand stop; `r` stays the
+    /// roster key while a session records.
+    #[test]
+    fn resume_is_enabled_only_after_a_hand_stop() {
+        assert_eq!(chr(&idle(), 'r'), None, "nothing was stopped by hand");
+
+        let mut stopped = idle();
+        stopped.apply(&Note::Resumable(true));
+        assert_eq!(chr(&stopped, 'r'), Some(Action::ResumeRecording));
+        assert!(
+            keys()
+                .hints(&stopped)
+                .iter()
+                .any(|h| h.label == "resume recording")
+        );
+
+        assert_ne!(chr(&recording(), 'r'), Some(Action::ResumeRecording));
+        assert!(
+            !keys()
+                .hints(&recording())
+                .iter()
+                .any(|h| h.label == "resume recording")
         );
     }
 

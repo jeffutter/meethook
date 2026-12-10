@@ -68,6 +68,12 @@ impl Run {
         let _ = self.events.send(Event::StopSession);
     }
 
+    /// Asks to record the call that is up right now, after Stop This Recording. The run
+    /// declines if the call has ended in the meantime.
+    pub fn resume_recording(&self) {
+        let _ = self.events.send(Event::ResumeRecording);
+    }
+
     /// Attaches the offered meeting with this event id. The run drops an id it did not offer.
     pub fn pick_meeting(&self, event_id: String) {
         let _ = self.events.send(Event::MeetingPicked(event_id));

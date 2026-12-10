@@ -183,6 +183,7 @@ impl State {
             }
             Note::CalendarProblem(_)
             | Note::Watching
+            | Note::Resumable(_)
             | Note::AlreadyActive
             | Note::Overrun { .. }
             | Note::NoNewSession

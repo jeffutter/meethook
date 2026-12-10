@@ -387,6 +387,13 @@ fn run(
                                             let _ = tx.send(Event::StopSession);
                                         }
                                     }
+                                    Action::ResumeRecording => {
+                                        // Gated like the stop; the loop asks the watcher
+                                        // whether a call is really up and refuses if not.
+                                        if state.status.can_resume_recording() {
+                                            let _ = tx.send(Event::ResumeRecording);
+                                        }
+                                    }
                                     Action::ClearMeeting => {
                                         // The removal rides to the run as an event; the frame
                                         // changes when the run's note comes back, so a removal

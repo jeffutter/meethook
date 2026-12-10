@@ -197,7 +197,8 @@ writer, and prints nothing once no process holds the file. Read sizes with `ls -
 inside the dev shell GNU coreutils `stat` shadows BSD `stat`, where `-f` means "file system".
 
 With the full-screen UI on that terminal, `s` ends just that session: the audio is finalized and
-the recorder stays up, watching for the next call. To stop the whole run instead, use Ctrl-C in its
+the recorder stays up, watching for the next call. If the call is still up, `r` resumes: it
+records the rest of the call as a new session (the hint shows `[r] resume recording` only then). To stop the whole run instead, use Ctrl-C in its
 terminal, or `kill -INT <pid>` from another shell. A plain `kill` (SIGTERM) and a closed terminal
 (SIGHUP) reach the same quit path and finalize the session too. What does not finalize is
 `kill -9`, an abort, or a crash. Deleting `record.lock` accomplishes nothing: the lock is held by
@@ -278,7 +279,11 @@ recording (with a clock) or finalizing:
 - **Stop Listening** finalizes any recording under way and stops watching the microphone; **Start
   Listening** starts again.
 - **Stop This Recording** ends the current session and goes back to listening, like `s` in the
-  full-screen UI.
+  full-screen UI. While it is recording it is the only per-recording item; after you use it
+  and the call is still up, it is replaced by **Resume Recording**, which records the rest of
+  the call as a new session, like `r` in the full-screen UI. Neither shows otherwise, and
+  Resume Recording does nothing if the call has ended by then. Stop This Recording never
+  restarts by itself.
 - **Launch at Login** registers `Meethook.app` as a login item (`SMAppService`). The checkmark is
   read from the system each time, so turning it off in System Settings > General > Login Items
   clears it here. If macOS asks for approval the item says so and opens that pane. It is disabled
