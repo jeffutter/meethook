@@ -31,17 +31,31 @@ nix profile install github:jeffutter/meethook
 nix run github:jeffutter/meethook -- --help
 ```
 
-On Apple Silicon the flake also builds the menu bar recorder as an app, `Meethook.app` (no Dock icon, ad-hoc
-signed). Like the `meethook` package it builds unsandboxed, because of the Metal Toolchain:
+On Apple Silicon the flake also provides the menu bar recorder as an app, `Meethook.app` (no Dock icon):
 
 ```sh
 nix build github:jeffutter/meethook#meethook-app   # result/Applications/Meethook.app
 ```
 
+`meethook-app` installs the release build of the app, which CD signs with the project's self-signed
+certificate. macOS ties the microphone, screen recording and calendar grants to the app's
+designated requirement, which for that signature is the bundle id plus the certificate: the same for
+every release, so the grants survive updates. The app is not notarized; the Nix install does not add
+the quarantine flag, so Gatekeeper does not block it (not tested on a clean Mac). A zip downloaded
+in a browser would be blocked.
+
 With home-manager, add `inputs.meethook.packages.${pkgs.system}.meethook-app` to `home.packages`; it lands in
-`~/Applications/Home Manager Apps` the way other Nix-installed apps do. The microphone, calendar and screen-capture
-prompts then name Meethook. macOS identifies an ad-hoc signed app by the hash of that build, so those permissions
-may need granting again after an update until release signing lands.
+`~/Applications/Home Manager Apps` the way other Nix-installed apps do. The prompts then name Meethook.
+
+**Pin the flake input to `main`, not to a release tag.** The flake fetches the signed zip by hash,
+and that hash does not exist until the tag has been built, so a tag's own flake cannot contain it.
+CD commits the hash to `main` right after publishing (`chore: pin Meethook.app vX.Y.Z`), so use
+`github:jeffutter/meethook` (main) or that commit's hash, and `nix flake update meethook` to move
+to a new release.
+
+`meethook-app-unsigned` builds the app locally with an ad-hoc signature. macOS identifies that by
+the hash of the build, so the permissions must be granted again after every update. It builds
+unsandboxed, because of the Metal Toolchain.
 
 ### Release binaries
 
@@ -525,6 +539,38 @@ responsibility, and the invariants worth knowing before changing any of them), a
 [`backlog/decisions/`](./backlog/decisions/) for the design record behind specific choices (ASR,
 diarization, speaker matching, echo cancellation, calendar fit, transcript rendering, interrupted
 sessions, and more).
+
+## Releasing
+
+1. `scripts/release.sh <patch|minor|major>` previews; add `--execute` to bump, tag and push.
+2. The tag starts CD (`.github/workflows/cd.yml`). It builds the CLI tarballs and, on macOS, builds
+   `Meethook.app`, signs it with `scripts/sign-app.sh`, and fails if its designated requirement is not
+   `identifier "com.jeffutter.meethook" and certificate leaf = H"<sha1 of nix/signing/meethook-codesign.pem>"`
+   (`scripts/verify-app.sh`). The release gets `Meethook-vX.Y.Z-macos-arm64.zip`.
+3. The `pin-app` job writes that zip's URL and hash to `nix/app-release.json` and pushes the commit to
+   `main`. If `main` is branch protected, add a token that may push there as the `PIN_APP_TOKEN` secret.
+   Until the first pin, `.#meethook-app` fails with a message saying so.
+
+Without the signing secrets (a fork, say) CD skips the app, the pin and the signed check; the CLI
+release is unaffected.
+
+### Signing certificate
+
+`nix/signing/meethook-codesign.pem` is the public half of the self-signed certificate (`nix/signing/cert.cnf`
+generates one). The private key never goes in the repository (`*.p12` and `key.pem` are ignored). To set
+it up, once:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config nix/signing/cert.cnf -keyout key.pem -out cert.pem
+openssl pkcs12 -export -inkey key.pem -in cert.pem -out meethook.p12 -passout pass:<password>
+base64 < meethook.p12 | gh secret set MEETHOOK_SIGNING_P12
+gh secret set MEETHOOK_SIGNING_P12_PASSWORD --body '<password>'
+cp cert.pem nix/signing/meethook-codesign.pem   # commit this one
+```
+
+then delete `key.pem` and `meethook.p12` from the checkout. Rotating the certificate changes the
+designated requirement, so every user has to grant the microphone, screen recording and calendar
+permissions once more.
 
 ## License
 

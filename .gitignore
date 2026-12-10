@@ -36,3 +36,10 @@ scratch/**/*.zip
 
 # Same reasoning: archived Backlog.md task files.
 backlog/archive/
+
+# Code signing material. Only the public certificate (nix/signing/meethook-codesign.pem) is
+# tracked; the private key and the .p12 that holds it live in GitHub secrets.
+/cert.pem
+/key.pem
+/cert.cnf
+*.p12

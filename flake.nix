@@ -241,52 +241,60 @@
           # Off macOS the `mlx` feature is a no-op, so the CPU package is the package.
           meethook = if isMacos then mkMeethook { mlx = true; } else meethook-cpu;
 
-          # macOS only: `meethook` wrapped as `Meethook.app`, so the menu bar app has its own
-          # identity for the microphone, calendar and screen-capture permission prompts instead
-          # of borrowing the terminal's. It copies the MLX `meethook` rather than rebuilding, so
-          # it inherits that package's unsandboxed Metal build. The executable is a copy, not a
-          # symlink: the signature and the permission identity belong to the file inside the
-          # bundle. Ad-hoc signed, which macOS identifies by the hash of this build, so grants
-          # may need repeating after an update until release signing lands (MH-51.11).
-          bundleId = "com.jeffutter.meethook";
-          infoPlist = pkgs.writeText "Meethook-Info.plist" ''
-            <?xml version="1.0" encoding="UTF-8"?>
-            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-            <plist version="1.0">
-            <dict>
-              <key>CFBundleIdentifier</key><string>${bundleId}</string>
-              <key>CFBundleName</key><string>Meethook</string>
-              <key>CFBundleDisplayName</key><string>Meethook</string>
-              <key>CFBundleExecutable</key><string>meethook</string>
-              <key>CFBundlePackageType</key><string>APPL</string>
-              <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-              <key>CFBundleShortVersionString</key><string>${version}</string>
-              <key>CFBundleVersion</key><string>${version}</string>
-              <key>LSMinimumSystemVersion</key><string>14.0</string>
-              <key>LSUIElement</key><true/>
-              <key>NSMicrophoneUsageDescription</key>
-              <string>Meethook records your microphone during meetings.</string>
-              <key>NSCalendarsUsageDescription</key>
-              <string>Meethook reads your calendar to name each recording after its meeting.</string>
-              <key>NSCalendarsFullAccessUsageDescription</key>
-              <string>Meethook reads your calendar to name each recording after its meeting.</string>
-              <key>NSAudioCaptureUsageDescription</key>
-              <string>Meethook records the other participants' audio during meetings.</string>
-            </dict>
-            </plist>
-          '';
-          meethook-app = pkgs.runCommand "Meethook.app"
-            # nixpkgs' sigtool signs a bare Mach-O but cannot seal a bundle (no --deep), so this
-            # uses Apple's /usr/bin/codesign, which a sandboxed build cannot reach: `__noChroot`,
-            # like the MLX package it wraps.
+          # macOS only: the menu bar recorder as `Meethook.app`, so it has its own identity for
+          # the microphone, calendar and screen-capture permission prompts instead of borrowing
+          # the terminal's.
+          #
+          # `meethook-app` installs the release zip that CD built and signed with the project's
+          # self-signed certificate (scripts/sign-app.sh). macOS ties permission grants to the
+          # designated requirement, which for that signature is the bundle id plus the
+          # certificate, the same for every release, so grants survive updates. A Nix build
+          # cannot sign: it has no access to the private key. So the flake only downloads the
+          # signed zip, and `dontStrip`/`dontFixup` keep Nix from touching the sealed bundle.
+          #
+          # nix/app-release.json holds the zip's URL and hash. The hash does not exist until the
+          # tag has been built, so CD's `pin-app` job commits it to main afterwards; pin
+          # home-manager to main or to that commit, not to the tag (README, "Releasing"). An
+          # empty `hash` means no signed release has been pinned yet.
+          #
+          # `meethook-app-unsigned` is the local build: ad-hoc signed, which macOS identifies by
+          # the hash of this build, so grants must be repeated after every update. It copies the
+          # MLX `meethook`, so it is unsandboxed like that package, and uses Apple's
+          # /usr/bin/codesign, which a sandboxed build cannot reach.
+          appRelease = builtins.fromJSON (builtins.readFile ./nix/app-release.json);
+          appPinned = appRelease.hash != "";
+          meethook-app =
+            if appPinned then
+              pkgs.stdenvNoCC.mkDerivation {
+                pname = "Meethook.app";
+                version = appRelease.version;
+                src = pkgs.fetchzip {
+                  url = appRelease.url;
+                  hash = appRelease.hash;
+                  stripRoot = false;
+                };
+                dontConfigure = true;
+                dontBuild = true;
+                dontStrip = true;
+                dontFixup = true;
+                dontPatchShebangs = true;
+                installPhase = ''
+                  mkdir -p "$out/Applications"
+                  cp -R Meethook.app "$out/Applications/Meethook.app"
+                '';
+              }
+            else
+              pkgs.runCommand "Meethook.app-not-pinned" { } ''
+                echo "nix/app-release.json has no hash: no signed Meethook.app release has been pinned yet." >&2
+                echo "Use .#meethook-app-unsigned, or a main that includes a 'chore: pin Meethook.app' commit." >&2
+                exit 1
+              '';
+          meethook-app-unsigned = pkgs.runCommand "Meethook.app"
             { __noChroot = true; }
             ''
-              app="$out/Applications/Meethook.app"
-              mkdir -p "$app/Contents/MacOS"
-              cp ${meethook}/bin/meethook "$app/Contents/MacOS/meethook"
-              chmod u+w "$app/Contents/MacOS/meethook"
-              cp ${infoPlist} "$app/Contents/Info.plist"
-              /usr/bin/codesign --force --deep --sign - "$app"
+              mkdir -p "$out/Applications"
+              bash ${./scripts/bundle-app.sh} ${meethook}/bin/meethook ${version} "$out/Applications"
+              /usr/bin/codesign --force --deep --sign - "$out/Applications/Meethook.app"
             '';
         in
         {
@@ -324,7 +332,7 @@
 
           inherit meethook meethook-cpu;
         } // nixpkgs.lib.optionalAttrs isMacos {
-          inherit meethook-app;
+          inherit meethook-app meethook-app-unsigned;
         } // {
           formatter = pkgs.nixpkgs-fmt;
         };
@@ -337,7 +345,7 @@
         default = envs.${system}.meethook;
         inherit (envs.${system}) meethook meethook-cpu;
       } // nixpkgs.lib.optionalAttrs (envs.${system} ? meethook-app) {
-        inherit (envs.${system}) meethook-app;
+        inherit (envs.${system}) meethook-app meethook-app-unsigned;
       });
       formatter = nixpkgs.lib.genAttrs systems (system: envs.${system}.formatter);
     };

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>@BUNDLE_ID@</string>
+  <key>CFBundleName</key><string>Meethook</string>
+  <key>CFBundleDisplayName</key><string>Meethook</string>
+  <key>CFBundleExecutable</key><string>meethook</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Meethook records your microphone during meetings.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Meethook reads your calendar to name each recording after its meeting.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Meethook reads your calendar to name each recording after its meeting.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Meethook records the other participants' audio during meetings.</string>
+</dict>
+</plist>

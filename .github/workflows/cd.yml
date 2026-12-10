@@ -96,12 +96,35 @@ jobs:
             shasum -a 256 "$RELEASE_NAME.tar.gz" > "$RELEASE_NAME.sha256"
           done
 
+      # Meethook.app, signed with the project's self-signed certificate so that macOS keeps the
+      # microphone, screen recording and calendar grants across updates (scripts/sign-app.sh).
+      # Without the signing secrets (a fork, or before they are set up) this is skipped and the
+      # CLI tarballs are published as before.
+      - name: Build and sign Meethook.app
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MEETHOOK_SIGNING_P12: ${{ secrets.MEETHOOK_SIGNING_P12 }}
+          MEETHOOK_SIGNING_P12_PASSWORD: ${{ secrets.MEETHOOK_SIGNING_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MEETHOOK_SIGNING_P12" ]; then
+            echo "::notice::MEETHOOK_SIGNING_P12 is not set; skipping the signed Meethook.app"
+            exit 0
+          fi
+          out=target/${{ matrix.job.target }}/release
+          bash scripts/bundle-app.sh "$out/meethook" "${GITHUB_REF_NAME#v}" "$out"
+          bash scripts/sign-app.sh "$out/Meethook.app"
+          zip="Meethook-${GITHUB_REF_NAME}-macos-arm64.zip"
+          (cd "$out" && ditto -c -k --keepParent Meethook.app "$zip" && shasum -a 256 "$zip" > "${zip%.zip}.sha256")
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.job.os-name }}-${{ matrix.job.architecture }}
           path: |
             target/${{ matrix.job.target }}/release/*.tar.gz
+            target/${{ matrix.job.target }}/release/*.zip
             target/${{ matrix.job.target }}/release/*.sha256
           retention-days: 1
 
@@ -134,9 +157,20 @@ jobs:
       - name: Build and verify Meethook.app
         if: runner.os == 'macOS'
         run: |
-          nix build .#meethook-app --option log-lines 200
-          codesign --verify --deep --strict --verbose=2 result/Applications/Meethook.app
-          plutil -lint result/Applications/Meethook.app/Contents/Info.plist
+          # The unsigned local build always exists; it checks the bundle layout and Info.plist.
+          nix build .#meethook-app-unsigned --option log-lines 200 -o result-unsigned
+          codesign --verify --deep --strict --verbose=2 result-unsigned/Applications/Meethook.app
+          plutil -lint result-unsigned/Applications/Meethook.app/Contents/Info.plist
+          # The signed app is the previously pinned release (nix/app-release.json). Its signature
+          # must still verify, with the expected designated requirement, after fetchzip put it in
+          # the store. Skipped until a first signed release has been pinned.
+          if [ -n "$(jq -r '.hash' nix/app-release.json)" ]; then
+            nix build .#meethook-app --option log-lines 200
+            bash scripts/verify-app.sh result/Applications/Meethook.app
+            plutil -lint result/Applications/Meethook.app/Contents/Info.plist
+          else
+            echo "::notice::nix/app-release.json has no pinned signed release yet; skipping the signed app check"
+          fi
       - run: nix flake check
 
   release:
@@ -161,7 +195,48 @@ jobs:
         with:
           files: |
             dist/*.tar.gz
+            dist/*.zip
             dist/*.sha256
             THIRD_PARTY_LICENSES.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # The flake installs the signed zip by hash, and that hash only exists once the zip has been
+  # built, so it cannot be in the tagged commit. This commits it to main afterwards; home-manager
+  # pins main or that commit, not the tag. If main is branch protected, the push needs a token
+  # that may bypass the protection: set the PIN_APP_TOKEN secret, which is used when present.
+  pin-app:
+    name: Pin Meethook.app hash
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      HAVE_SIGNING: ${{ secrets.MEETHOOK_SIGNING_P12 != '' }}
+    steps:
+      - name: Skip without signing secrets
+        if: env.HAVE_SIGNING != 'true'
+        run: echo "::notice::no signing secrets, so no signed Meethook.app to pin"
+      - name: Checkout main
+        if: env.HAVE_SIGNING == 'true'
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          token: ${{ secrets.PIN_APP_TOKEN || secrets.GITHUB_TOKEN }}
+      - uses: DeterminateSystems/nix-installer-action@v22
+        if: env.HAVE_SIGNING == 'true'
+      - name: Commit the release zip's hash
+        if: env.HAVE_SIGNING == 'true'
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/Meethook-${tag}-macos-arm64.zip"
+          hash=$(nix store prefetch-file --unpack --json "$url" | jq -r .hash)
+          jq -n --arg version "${tag#v}" --arg url "$url" --arg hash "$hash" \
+            '{version: $version, url: $url, hash: $hash}' > nix/app-release.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add nix/app-release.json
+          git commit -m "chore: pin Meethook.app ${tag} [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
