@@ -1,5 +1,8 @@
 //! Colour and glyph policy. One place decides NO_COLOR and the non-Unicode fallback so no
-//! widget checks the environment itself.
+//! widget checks the environment itself, and no renderer names a colour or a non-ASCII glyph.
+//!
+//! Only the chrome falls back. Names, meeting titles and transcript text are the user's data and
+//! are drawn as they are, in any locale.
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
@@ -69,11 +72,51 @@ impl Theme {
     }
 
     pub fn dim(&self) -> Style {
+        Style::new().add_modifier(Modifier::DIM)
+    }
+
+    /// Something is going as it should.
+    pub fn ok(&self) -> Style {
+        let bold = Style::new().add_modifier(Modifier::BOLD);
         if self.color {
-            Style::new().fg(Color::DarkGray)
+            bold.fg(Color::Green)
         } else {
-            Style::new().add_modifier(Modifier::DIM)
+            bold
         }
+    }
+
+    /// Something the user should notice.
+    pub fn warn(&self) -> Style {
+        if self.color {
+            Style::new().fg(Color::Yellow)
+        } else {
+            Style::new().add_modifier(Modifier::BOLD)
+        }
+    }
+
+    /// The row under a cursor.
+    pub fn selected(&self) -> Style {
+        Style::new().add_modifier(Modifier::REVERSED)
+    }
+
+    /// Separates two facts on one line.
+    pub fn dot(&self) -> &'static str {
+        if self.unicode { "·" } else { "-" }
+    }
+
+    /// Leads a line about something that is live.
+    pub fn bullet(&self) -> &'static str {
+        if self.unicode { "●" } else { "*" }
+    }
+
+    /// Stands in for text that was cut.
+    pub fn ellipsis(&self) -> &'static str {
+        if self.unicode { "…" } else { "..." }
+    }
+
+    /// Where the next typed character goes.
+    pub fn text_cursor(&self) -> &'static str {
+        "_"
     }
 
     pub fn border_set(&self) -> border::Set<'static> {
@@ -88,6 +131,35 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const COLOR: Theme = Theme {
+        color: true,
+        unicode: true,
+    };
+    const ASCII: Theme = Theme {
+        color: false,
+        unicode: false,
+    };
+
+    #[test]
+    fn every_glyph_has_an_ascii_spelling() {
+        let glyphs = |t: &Theme| [t.dot(), t.bullet(), t.ellipsis(), t.text_cursor()];
+        assert_eq!(glyphs(&COLOR), ["·", "●", "…", "_"]);
+        assert_eq!(glyphs(&ASCII), ["-", "*", "...", "_"]);
+    }
+
+    #[test]
+    fn styles_carry_colour_only_when_it_is_on_and_stay_visible_without_it() {
+        assert_eq!(COLOR.ok().fg, Some(Color::Green));
+        assert_eq!(COLOR.warn().fg, Some(Color::Yellow));
+        for t in [COLOR, ASCII] {
+            assert_eq!(t.dim(), Style::new().add_modifier(Modifier::DIM));
+            assert_eq!(t.selected(), Style::new().add_modifier(Modifier::REVERSED));
+        }
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        assert_eq!(ASCII.ok(), bold);
+        assert_eq!(ASCII.warn(), bold);
+    }
 
     fn detect(tty: bool, vars: &[(&str, &str)]) -> Theme {
         Theme::detect(tty, |k| {

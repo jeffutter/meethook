@@ -144,27 +144,17 @@ fn table() -> Vec<Binding<Action>> {
             n,
             key(KeyCode::Enter),
             A::OpenSelector,
-            "choose a meeting",
+            "meeting list",
             "Open the meeting list",
         ),
-        b(n, ch('j'), A::Next, "", "Move the cursor down"),
-        b(
-            n,
-            key(KeyCode::Down),
-            A::Next,
-            "",
-            "Move the cursor down (alias)",
-        ),
-        b(n, ch('k'), A::Previous, "", "Move the cursor up"),
-        b(
-            n,
-            key(KeyCode::Up),
-            A::Previous,
-            "",
-            "Move the cursor up (alias)",
-        ),
+        b(n, ch('j'), A::Next, "", "Move down"),
+        b(n, key(KeyCode::Down), A::Next, "", "Move down (alias)"),
+        b(n, ch('k'), A::Previous, "", "Move up"),
+        b(n, key(KeyCode::Up), A::Previous, "", "Move up (alias)"),
         b(n, ch('g'), A::Top, "", "First row"),
+        b(n, key(KeyCode::Home), A::Top, "", "First row (alias)"),
         b(n, ch('G'), A::Bottom, "", "Last row"),
+        b(n, key(KeyCode::End), A::Bottom, "", "Last row (alias)"),
         b(
             n,
             ch('r'),
@@ -193,7 +183,9 @@ fn table() -> Vec<Binding<Action>> {
         b(s, ch('k'), A::Previous, "up", "Move up"),
         b(s, key(KeyCode::Up), A::Previous, "", "Move up (alias)"),
         b(s, ch('g'), A::Top, "", "First row"),
+        b(s, key(KeyCode::Home), A::Top, "", "First row (alias)"),
         b(s, ch('G'), A::Bottom, "", "Last row"),
+        b(s, key(KeyCode::End), A::Bottom, "", "Last row (alias)"),
         b(
             s,
             key(KeyCode::Enter),
@@ -241,7 +233,15 @@ fn table() -> Vec<Binding<Action>> {
             "Move up (alias)",
         ),
         b(r, ch('g'), A::RosterTop, "", "First row"),
+        b(r, key(KeyCode::Home), A::RosterTop, "", "First row (alias)"),
         b(r, ch('G'), A::RosterBottom, "", "Last row"),
+        b(
+            r,
+            key(KeyCode::End),
+            A::RosterBottom,
+            "",
+            "Last row (alias)",
+        ),
         b(
             r,
             ch('x'),
@@ -543,6 +543,8 @@ mod tests {
         assert_eq!(tap(&state, KeyCode::Up), Some(Action::Previous));
         assert_eq!(chr(&state, 'g'), Some(Action::Top));
         assert_eq!(chr(&state, 'G'), Some(Action::Bottom));
+        assert_eq!(tap(&state, KeyCode::Home), Some(Action::Top));
+        assert_eq!(tap(&state, KeyCode::End), Some(Action::Bottom));
         assert_eq!(tap(&state, KeyCode::Enter), Some(Action::Confirm));
 
         let mut s = selector();
@@ -564,6 +566,8 @@ mod tests {
         assert_eq!(tap(&state, KeyCode::Up), Some(Action::RosterPrevious));
         assert_eq!(chr(&state, 'g'), Some(Action::RosterTop));
         assert_eq!(chr(&state, 'G'), Some(Action::RosterBottom));
+        assert_eq!(tap(&state, KeyCode::Home), Some(Action::RosterTop));
+        assert_eq!(tap(&state, KeyCode::End), Some(Action::RosterBottom));
         assert_eq!(tap(&state, KeyCode::Enter), None);
         assert_eq!(chr(&state, 'x'), Some(Action::RemoveAttendee));
         assert_eq!(chr(&state, 'n'), Some(Action::EditName));
@@ -583,6 +587,8 @@ mod tests {
         assert_eq!(tap(&state, KeyCode::Up), Some(Action::Previous));
         assert_eq!(chr(&state, 'g'), Some(Action::Top));
         assert_eq!(chr(&state, 'G'), Some(Action::Bottom));
+        assert_eq!(tap(&state, KeyCode::Home), Some(Action::Top));
+        assert_eq!(tap(&state, KeyCode::End), Some(Action::Bottom));
         assert_eq!(tap(&state, KeyCode::Enter), Some(Action::OpenSelector));
         assert_eq!(chr(&state, 'r'), Some(Action::OpenRoster));
         assert_eq!(chr(&state, 'c'), Some(Action::ClearMeeting));
@@ -743,6 +749,49 @@ mod tests {
                     hint.key
                 );
             }
+        }
+    }
+
+    /// An action both frames have is on the same keys in the same order, with the same footer
+    /// wording and the same help wording.
+    #[test]
+    fn the_actions_shared_with_the_enroll_frame_read_the_same() {
+        use crate::screen::keys as enroll;
+        use crate::screen::state::Event;
+        use crate::tui_kit::key_label;
+
+        fn rows<A: Copy>(
+            table: Vec<Binding<A>>,
+            context: Context,
+            shared: impl Fn(A) -> bool,
+        ) -> Vec<(String, &'static str, &'static str)> {
+            table
+                .iter()
+                .filter(|b| b.context == context && shared(b.action))
+                .map(|b| (key_label(&b.key), b.hint, b.help))
+                .collect()
+        }
+
+        let of_enroll = |event: Event| rows(enroll::table(), enroll::NORMAL, |e| e == event);
+        for (event, action, in_roster) in [
+            (Event::MoveDown, Action::Next, Action::RosterNext),
+            (Event::MoveUp, Action::Previous, Action::RosterPrevious),
+            (Event::Top, Action::Top, Action::RosterTop),
+            (Event::Bottom, Action::Bottom, Action::RosterBottom),
+            (Event::Help, Action::Help, Action::Help),
+        ] {
+            let want = of_enroll(event);
+            assert!(!want.is_empty(), "{event:?} is bound in enroll");
+            assert_eq!(rows(table(), SELECTOR, |a| a == action), want);
+            assert_eq!(rows(table(), ROSTER, |a| a == in_roster), want);
+            // The overview has no list on screen, so it keeps movement out of its footer; the
+            // keys and the help still agree.
+            let keys = |rows: Vec<(String, &'static str, &'static str)>| {
+                rows.into_iter()
+                    .map(|(key, _, help)| (key, help))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(keys(rows(table(), BASE, |a| a == action)), keys(want));
         }
     }
 

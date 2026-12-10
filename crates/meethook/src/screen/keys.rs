@@ -27,9 +27,9 @@ pub const NAME: Context = Context("name");
 
 /// The play key's hint when the voice has no samples.
 const PLAY_NO_AUDIO: &str = "play (no audio)";
-/// The play-the-line key's hint when the selected line has no samples.
 /// Enter's hint on the voice list while the cursor is off the voice being asked about.
 const WORK_ON: &str = "work on";
+/// The play-the-line key's hint when the selected line has no samples.
 const LINE_NO_AUDIO: &str = "line (no audio)";
 
 pub struct Keys {
@@ -53,7 +53,7 @@ fn b(
     }
 }
 
-fn table() -> Vec<Binding<Event>> {
+pub(crate) fn table() -> Vec<Binding<Event>> {
     use Event as E;
     let ch = KeySpec::ch;
     let key = KeySpec::key;
@@ -63,15 +63,9 @@ fn table() -> Vec<Binding<Event>> {
     let nm = NAME;
     vec![
         // Movement. Acts on whichever pane has the focus.
-        b(
-            n,
-            ch('j'),
-            E::MoveDown,
-            "down",
-            "Move down in the focused pane",
-        ),
+        b(n, ch('j'), E::MoveDown, "down", "Move down"),
         b(n, key(KeyCode::Down), E::MoveDown, "", "Move down (alias)"),
-        b(n, ch('k'), E::MoveUp, "up", "Move up in the focused pane"),
+        b(n, ch('k'), E::MoveUp, "up", "Move up"),
         b(n, key(KeyCode::Up), E::MoveUp, "", "Move up (alias)"),
         b(n, ch('g'), E::Top, "", "First row"),
         b(n, key(KeyCode::Home), E::Top, "", "First row (alias)"),
