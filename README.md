@@ -62,9 +62,8 @@ unsandboxed, because of the Metal Toolchain and Apple's `codesign`.
 Prebuilt binaries for macOS (arm64) and Linux (x86_64) are attached to each
 [GitHub release](https://github.com/jeffutter/meethook/releases).
 
-- **macOS (arm64)** is a single file: ONNX Runtime is linked statically, the GPU shaders for the
-  voice isolator are embedded (and unpacked into the models directory on first use), and the only
-  other libraries it loads are the ones macOS ships. There is nothing to install beside it.
+- **macOS (arm64)** is a single file: ONNX Runtime is linked statically, the Metal shaders for
+  speech recognition are embedded, and the only other libraries it loads are the ones macOS ships. There is nothing to install beside it.
 - **Linux (x86_64)** is built with a plain `cargo build --release` and is **not** self-contained:
   the machine running it needs `libonnxruntime` on the loader path already, or the binary will
   fail to start with a dynamic-linker error. Prefer the Nix install above unless you already have
@@ -383,7 +382,7 @@ A process that cannot reach the GPU stops rather than quietly degrading: `transc
 `no usable Metal device` and exits nonzero. Set `MEETHOOK_CPU` to any non-empty value (`0`
 counts, an empty value does not) to choose the CPU deliberately, which `transcribe` confirms
 once at startup with a `Note:` line on stderr. The switch covers speech recognition and
-diarization; speaker embedding and voice isolation run on ONNX Runtime and keep whatever CoreML decided. Off macOS
+diarization; speaker embedding runs on ONNX Runtime and keeps whatever CoreML decided. Off macOS
 there is nothing to opt out of.
 
 ### `meethook enroll [SESSION_ID...]`
@@ -491,7 +490,7 @@ Everything meethook writes lives under one root (`~/meethook` by default, overri
 
 - `sessions/<id>/` — one directory per recorded session: raw tracks, `session.json`,
   `transcript.md`/`.json`, `meeting.opus`
-- `models/` — downloaded model weights (speech recognition, diarization, speaker embedding, voice isolator), fetched and
+- `models/` — downloaded model weights (speech recognition, diarization, speaker embedding, speech detection), fetched and
   hash-verified on first use
 - `speakers.json` — enrolled voice references, shared across every session
 - `vocabulary.toml` — word lists for `transcribe --vocab`, not applied by the current speech model (see Vocabulary);
