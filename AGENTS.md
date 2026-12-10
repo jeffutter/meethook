@@ -179,6 +179,8 @@ session directory.** That contract is the thing to understand before touching an
   screen presenter behind the same typed-note seam `record`'s line output prints through.
   `src/menubar/` (macOS) is the third presenter on it: `model` decides what the menu says with no
   AppKit, `run` is the recorder on a worker thread, `shell` is AppKit on the main one.
+  `meethook` with no arguments on macOS runs `menubar`; that is what `Meethook.app` (the flake's
+  `meethook-app` output) launches.
   Subcommand bodies in `commands.rs` are thin dispatch onto the library crates above.
 
 ### Invariants worth knowing before changing code

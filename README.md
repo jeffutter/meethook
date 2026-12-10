@@ -31,6 +31,18 @@ nix profile install github:jeffutter/meethook
 nix run github:jeffutter/meethook -- --help
 ```
 
+On Apple Silicon the flake also builds the menu bar recorder as an app, `Meethook.app` (no Dock icon, ad-hoc
+signed). Like the `meethook` package it builds unsandboxed, because of the Metal Toolchain:
+
+```sh
+nix build github:jeffutter/meethook#meethook-app   # result/Applications/Meethook.app
+```
+
+With home-manager, add `inputs.meethook.packages.${pkgs.system}.meethook-app` to `home.packages`; it lands in
+`~/Applications/Home Manager Apps` the way other Nix-installed apps do. The microphone, calendar and screen-capture
+prompts then name Meethook. macOS identifies an ad-hoc signed app by the hash of that build, so those permissions
+may need granting again after an update until release signing lands.
+
 ### Release binaries
 
 Prebuilt binaries for macOS (arm64) and Linux (x86_64) are attached to each
@@ -257,8 +269,9 @@ recording (with a clock) or finalizing:
   started from.
 
 Only one recorder can use a data directory at a time. If another one has it, the menu says so, and
-Start Listening works again once that one has quit. Permissions are the terminal's, as with
-`record`.
+Start Listening works again once that one has quit. Run from a terminal, permissions are the
+terminal's, as with `record`; launched as `Meethook.app` (which runs `meethook` with no arguments),
+they belong to Meethook.
 
 ### `meethook transcribe [SESSION_ID...]`
 
