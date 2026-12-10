@@ -58,7 +58,8 @@ use meethook_transcribe::{
 };
 use support::fail;
 
-/// The window Whisper decodes at a time. Not configurable here: it is a property of the model,
+/// The window the speech model decodes at a time (Whisper's 30 s; Nano's is up to 35 s, so this
+/// is an estimate). Not configurable here: it is a property of the model,
 /// and it is what turns "seconds of audio saved" into "decoder passes saved".
 const WHISPER_WINDOW_S: f64 = 30.0;
 

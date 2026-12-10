@@ -1,4 +1,4 @@
-//! `vocabulary.toml`: the words Whisper gets wrong, grouped by the kind of session.
+//! `vocabulary.toml`: the words a speech model gets wrong, grouped by the kind of session.
 //!
 //! One hand-written file under the root, next to `speakers.json`:
 //!

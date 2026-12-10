@@ -9,7 +9,7 @@ Two parts, because two kinds of code end up in the binary:
 - the Rust crates, from `cargo about` (config: about.toml, template: about.hbs), which reads
   cargo metadata for both release platforms and needs `cargo-about` on PATH (the dev shell has it);
 - the native code that is not a crate and that `cargo about` cannot see (ONNX Runtime, MLX,
-  whisper.cpp, ...), from the verbatim upstream texts in licenses/native/, listed in NATIVE below
+  transcribe.cpp, ...), from the verbatim upstream texts in licenses/native/, listed in NATIVE below
   with the version and the way each one gets into the binary.
 
 Standard library only. See licenses/README.md for how to update either part.
@@ -70,10 +70,16 @@ NATIVE = [
         ["metal-cpp.LICENSE"],
     ),
     (
-        "whisper.cpp and ggml",
-        "as bundled in whisper-rs-sys 0.15.0 (https://github.com/ggml-org/whisper.cpp)",
-        "compiled into the binary by whisper-rs-sys",
-        ["whisper.cpp.LICENSE"],
+        "transcribe.cpp, ggml, miniz and Silero VAD",
+        "as bundled in transcribe-cpp-sys 0.6.0 (https://github.com/handy-computer/transcribe.cpp)",
+        "compiled into the binary by transcribe-cpp-sys (the speech-recognition engine; ggml is its "
+        "tensor library, miniz its zip reader, Silero VAD its optional voice detector)",
+        [
+            "transcribe.cpp.LICENSE",
+            "ggml.LICENSE",
+            "miniz.LICENSE",
+            "silero-vad.LICENSE",
+        ],
     ),
     (
         "Zstandard",

@@ -14,7 +14,7 @@
   # binary whose dynamic libraries (onnxruntime) actually resolve,
   # which a plain `cargo build` on a bare GitHub Actions runner cannot give it.
   #
-  # The Whisper / speaker-diarization model weights are still deliberately kept OUT of the
+  # The speech-recognition / speaker-diarization model weights are still deliberately kept OUT of the
   # Nix closure regardless: they are large, license-restricted artifacts that the app
   # downloads on first use into ~/.cache/meethook/models/, and that stays true whether the
   # binary itself came from `cargo build` or `nix build`.
@@ -55,18 +55,17 @@
           # library gains exactly the same native dependencies a `nix develop` shell does --
           # neither can silently drift out of step with the other.
 
-          # whisper.cpp pins an old CMake policy minimum; without this every configure step
-          # dies before compiling anything.
           commonEnv = {
-            CMAKE_POLICY_VERSION_MINIMUM = "3.5";
-
-            # bindgen invokes libclang directly, outside the cc wrapper that would otherwise
-            # supply the SDK, so the system headers have to be pointed at by hand.
+            # bindgen (now only `mlx-sys`'s, on macOS) invokes libclang directly, outside the cc
+            # wrapper that would otherwise supply the SDK, so the system headers have to be
+            # pointed at by hand. The CMake policy minimum override whisper.cpp needed is gone:
+            # transcribe.cpp and MLX both configure without it (`nix build .#meethook-cpu` and
+            # `.#meethook` checked).
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
           }
           # nix develop does not set LD_LIBRARY_PATH, and off macOS the ELF binaries need it
           # twice over: the test binaries link libonnxruntime dynamically, and the statically
-          # linked whisper.cpp pulls in libstdc++.so.6. On macOS dyld resolves the .dylibs by
+          # linked transcribe.cpp (ggml) pulls in libstdc++.so.6. On macOS dyld resolves the .dylibs by
           # absolute install name, so nothing is needed.
           // nixpkgs.lib.optionalAttrs (!isMacos) {
             # The hyphen in the package name keeps it out of plain attribute syntax, so the
@@ -94,7 +93,7 @@
             # wrappers can't find the real C library declarations they're supposed to
             # layer on top of. Confirmed by replaying bindgen's exact clang_args
             # through `clang -fsyntax-only` against a C++ wrapper header (at the time
-            # webrtc-audio-processing-sys's, since removed; whisper-rs-sys's bindgen run
+            # webrtc-audio-processing-sys's, since removed; mlx-sys's bindgen run
             # takes the same path): the bare package root reproduces the failure
             # reliably, and the corrected, SDKROOT-matching path fixes it reliably.
             BINDGEN_EXTRA_CLANG_ARGS = "-isysroot ${pkgs.apple-sdk_26}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
@@ -224,7 +223,7 @@
                 );
             in
             # doCheck is off: CI's `test` job already runs the full suite via `cargo nextest`
-            # on every push, including the AEC3/onnxruntime/whisper fixtures that a Nix build
+            # on every push, including the AEC3/onnxruntime fixtures that a Nix build
             # sandbox has no useful way to exercise. Re-running it inside crane's checkPhase
             # would be redundant at best.
             craneLib.buildPackage (

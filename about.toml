@@ -1,6 +1,6 @@
 # cargo-about configuration: the third-party license notices of the Rust crates that end up in
 # the `meethook` binary. `scripts/gen_licenses.sh` runs it; see THIRD_PARTY_LICENSES.md and
-# licenses/README.md. Native code (ONNX Runtime, MLX, whisper.cpp, ...) is not a crate and is
+# licenses/README.md. Native code (ONNX Runtime, MLX, transcribe.cpp, ...) is not a crate and is
 # covered by licenses/native/.
 
 # Both release platforms, so the output is the same wherever it is generated. cargo-about reads

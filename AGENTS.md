@@ -71,9 +71,9 @@ not on the table).
 
 Useful runtime env vars: `MEETHOOK_ROOT` (data dir, default `~/meethook`; `--root` overrides
 it), `MEETHOOK_TEMPLATE` (transcript template override), `MEETHOOK_CPU` set to any non-empty
-value (`0` included; run Whisper on the CPU instead of Metal, leaving CoreML diarization
-alone -- see `meethook-transcribe::gpu`, which otherwise hard-fails rather than silently
-falling back).
+value (`0` included; run speech recognition on the CPU instead of Metal, leaving CoreML diarization
+alone -- see `meethook-transcribe::gpu`, which requests Metal by default and fails with an
+explanation, rather than silently falling back, when no device is reachable).
 
 See `LINUX.md` for what does and doesn't work off macOS (no `record`, no calendar
 correction, no accelerators, clip playback falls back through `paplay`/`aplay`/`ffplay`/`mpv`).
@@ -121,7 +121,7 @@ session directory.** That contract is the thing to understand before touching an
   than one unified capture, both to dodge a known macOS 15 corruption bug and because echo
   cancellation later needs the speaker track as an independent reference signal.
 - **`meethook-transcribe`** — the batch pipeline: AEC pre-pass, VAD (FireRedVAD, via ONNX), diarization
-  (Nemotron-3-Diarization with its streaming speaker cache, one pass over the track), speaker embedding/matching, ASR (whisper.cpp via `whisper-rs`), turn merging, and
+  (Nemotron-3-Diarization with its streaming speaker cache, one pass over the track), speaker embedding/matching, ASR (Cohere Transcribe 2.0 Nano through `transcribe-cpp`, i.e. transcribe.cpp on ggml; `whisper-rs` is gone and must not come back, because two ggml copies in one binary crash), turn merging, and
   the `mixdown` module (public, unlike its siblings) that produces `meeting.opus`. The mic
   track is never diarized — there's exactly one local speaker, always labelled `You`; the
   speaker track is diarized and each turn attributed to a distinct voice.
@@ -170,7 +170,7 @@ session directory.** That contract is the thing to understand before touching an
   `resolve()`, which decides what a typed name means (exact/case-sensitive match, shortlist,
   or new person — never an automatic pick between two candidates).
 - **`meethook-models`** — lazy, hash-verified download of model weights into
-  `<root>/models/`. Knows nothing about whisper, ONNX, sessions, or transcripts; just turns a
+  `<root>/models/`. Knows nothing about ASR engines, ONNX, sessions, or transcripts; just turns a
   `ModelSpec` into a verified local path, with progress reported through a callback rather
   than printed directly (batch commands must never prompt).
 - **`meethook`** (bin crate) — the CLI (`clap`) and everything that can't be tested without a
@@ -179,7 +179,7 @@ session directory.** That contract is the thing to understand before touching an
   screen presenter behind the same typed-note seam `record`'s line output prints through.
   `src/menubar/` (macOS) is the third presenter on it: `model` decides what the menu says with no
   AppKit, `run` is the recorder on a worker thread, `transcribe` is one `meethook transcribe
-  --json-progress` child (a process, not a thread, so a whisper.cpp crash in C code cannot end a
+  --json-progress` child (a process, not a thread, so a ggml crash in C code cannot end a
   recording; the child ends when the app's stdin pipe closes, however the app died), `shell` is
   AppKit on the main thread.
   `meethook` with no arguments on macOS runs `menubar`; that is what `Meethook.app` (the flake's

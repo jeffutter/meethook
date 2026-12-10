@@ -1,7 +1,7 @@
 # Building and running meethook on Linux
 
 The workspace builds and tests on Linux (x86_64), and `meethook transcribe` runs
-end-to-end there on CPU Whisper (whisper.cpp) and CPU ONNX Runtime. What does not
+end-to-end there on CPU speech recognition (transcribe.cpp) and CPU ONNX Runtime. What does not
 come along:
 
 - **`record`** and **`menubar`** exist only on macOS. The `meethook-record` crate is pure Apple
@@ -52,8 +52,7 @@ The same requirements, by hand:
 | --- | --- |
 | A recent Rust toolchain + `clippy`, `rustfmt` | the repo gates are `-D warnings` |
 | `cargo-nextest` (e.g. `cargo binstall cargo-nextest`) | the pre-push test gate runs the suite through it |
-| `cmake` and a C/C++ toolchain | whisper.cpp compiles from source |
-| `libclang` on `LIBCLANG_PATH` | bindgen invokes libclang directly, outside any cc wrapper |
+| `cmake` and a C/C++ toolchain | transcribe.cpp (ggml) compiles from source |
 | `libonnxruntime` findable via `pkg-config` | `ort-sys` probes for it at build time and links it dynamically |
 
 At *run* time the ELF binaries additionally need `libonnxruntime.so.1` and

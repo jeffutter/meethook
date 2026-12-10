@@ -8,7 +8,7 @@ ever leaving it.
 - **Record** (macOS only) — watches the default microphone and records each call as a session,
   capturing your mic and the system/speaker audio as two independent tracks.
 - **Transcribe** (macOS and Linux) — runs voice-activity detection, diarization, speaker
-  matching, and Whisper ASR over a recorded session, then renders `transcript.md` and a
+  matching, and speech recognition (Cohere Transcribe Nano) over a recorded session, then renders `transcript.md` and a
   compressed `meeting.opus` mixdown.
 - **Enroll** — names the voices transcription couldn't identify, either interactively (a
   full-screen terminal UI) or by scripted answer, and keeps every existing transcript in sync
@@ -86,10 +86,10 @@ cargo build --release --workspace
 ```
 
 Building without Nix is possible but means installing the native toolchain (cmake, a C/C++
-compiler, libclang, libonnxruntime) yourself — see
+compiler, libonnxruntime) yourself — see
 [LINUX.md](./LINUX.md#without-nix) for the full list and why each one is needed.
 
-Model weights (Whisper, diarization, speaker embedding) are downloaded on first use into
+Model weights (speech recognition, diarization, speaker embedding) are downloaded on first use into
 `<data dir>/models/` rather than bundled. Diarization uses Nemotron-3-Diarization, a one-time
 199 MB download on the first `transcribe` — see [Data directory](#data-directory) below.
 
@@ -287,7 +287,7 @@ transcribe` for all of them and shows the session, phase and percent as it goes;
 Transcription** stops it. A failed or crashed run is shown with **Retry Transcription**, and if the
 transcriber says nothing for 30 seconds the menu says how long it has been quiet. If another
 `meethook` command is writing to the data directory the menu says so and waits. Transcription runs
-as a separate process, because whisper.cpp can crash in C code that nothing in the app could catch,
+as a separate process, because the native speech-recognition code can crash in C code that nothing in the app could catch,
 and that must never end a recording. Quitting the app, or killing it, ends the transcriber too;
 the files it writes are written atomically, so stopping it loses nothing but the time.
 
@@ -299,7 +299,7 @@ they belong to Meethook.
 ### `meethook transcribe [SESSION_ID...]`
 
 Transcribes recorded sessions: an AEC pre-pass, voice-activity detection, diarization, speaker
-matching against your enrolled voices, Whisper ASR, and turn merging, then writes
+matching against your enrolled voices, speech recognition, and turn merging, then writes
 `transcript.md`/`transcript.json` and a `meeting.opus` mixdown. With no session ids, every
 discovered session that doesn't already have a transcript is considered.
 
@@ -314,7 +314,7 @@ discovered session that doesn't already have a transcript is considered.
 | `--json-progress` | off | Print progress as JSON lines on stdout for a parent program (events: `session_started`, `phase` at most every 5 s, `session_finished`, `session_failed`, `session_skipped`, `download`, `run_finished`, `run_failed`). The process exits when stdin reaches end of file, so the parent must hold stdin open as a pipe; `/dev/null` ends the run at once |
 | `--vocab <NAME>` | none | Apply the `[profile.<NAME>]` word list from `vocabulary.toml` on top of `[global]`; overrides `match_title` matching; see below |
 
-**Mic isolation.** By default, before Whisper hears your microphone, a voice-isolator model
+**Mic isolation.** By default, before the recognizer hears your microphone, a voice-isolator model
 removes background noise from the speech regions of the (echo-cancelled) mic track. Only the mic
 track is affected: `mic.cleaned.flac` and the speaker track are never changed, and the speaker
 track is never isolated. `meeting.opus` takes its mic side from the isolated speech, with silence
@@ -336,12 +336,13 @@ the worst case, at about 4x realtime on the GPU and 0.33x on the CPU. How the GP
 ported and how to build it: [`MLX.md`](MLX.md). Pass `--no-isolate` if you would rather not pay
 it.
 
-**Vocabulary.** Whisper misspells names and jargon it has not seen. `~/meethook/vocabulary.toml`
-(under `--root` / `MEETHOOK_ROOT`, beside `speakers.json`; optional) lists the words to bias it
-toward, and they reach Whisper as an initial prompt. List only words Whisper actually gets wrong:
-common names are not worth the room, and the prompt holds about 224 tokens (meethook keeps it
-under 400 bytes and reports how many terms did not fit). The file has an optional `[global]`
-list that always applies and any number of `[profile.<name>]` lists:
+**Vocabulary.** Not applied at present. The speech model (Cohere Transcribe 2.0 Nano) has no
+vocabulary or prompt option, so `vocabulary.toml` and `--vocab` still parse and are validated, and
+`transcribe` prints one note per session saying the file was not applied. Nothing is recorded in
+`transcript.json` for a session that was not biased. The file format below is kept so the lists
+work again if the speech model changes. `~/meethook/vocabulary.toml` (under `--root` /
+`MEETHOOK_ROOT`, beside `speakers.json`; optional) lists words to bias recognition toward. It has
+an optional `[global]` list that always applies and any number of `[profile.<name>]` lists:
 
 ```toml
 [global]
@@ -373,7 +374,7 @@ patterns. The title only picks the profile: it is not printed (the profile name 
 written to `transcript.json`. An invalid `match_title` fails the run at load, naming the profile. A
 missing file means no vocabulary. An unknown key, a non-string term or malformed TOML fails the
 run with the file and line; an unknown profile name fails it listing the profiles that exist.
-The profile and the exact prompt handed to Whisper are written to the session's `transcript.json`
+When a speech model does apply it, the profile and the exact prompt it was handed are written to the session's `transcript.json`
 under `vocabulary`, so a re-transcribe after editing the file is explainable.
 
 `--pan`, `--target-lufs`, and `--max-boost-db` are refused outside the range the mixdown
@@ -491,10 +492,10 @@ Everything meethook writes lives under one root (`~/meethook` by default, overri
 
 - `sessions/<id>/` — one directory per recorded session: raw tracks, `session.json`,
   `transcript.md`/`.json`, `meeting.opus`
-- `models/` — downloaded model weights (Whisper, diarization, speaker embedding, voice isolator), fetched and
+- `models/` — downloaded model weights (speech recognition, diarization, speaker embedding, voice isolator), fetched and
   hash-verified on first use
 - `speakers.json` — enrolled voice references, shared across every session
-- `vocabulary.toml` — word lists biasing Whisper, chosen per run with `transcribe --vocab`;
+- `vocabulary.toml` — word lists for `transcribe --vocab`, not applied by the current speech model (see Vocabulary);
   user-authored, absent by default
 - `exclusions.json` — apps excluded from the mic-activity trigger (`record` only); user-
   authored, absent by default
@@ -574,6 +575,6 @@ permissions once more.
 
 ## License
 
-[MIT](./LICENSE). The third-party code it includes (ONNX Runtime, MLX, whisper.cpp and the Rust
+[MIT](./LICENSE). The third-party code it includes (ONNX Runtime, MLX, transcribe.cpp and the Rust
 crates) is under its own licenses: `meethook licenses` prints the notices from the binary, and the
 same text is [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md), attached to each release too.

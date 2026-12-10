@@ -26,10 +26,10 @@ use crate::screen::{Interface, Shared};
 #[cfg(target_os = "macos")]
 use meethook_transcribe::CPU_ENV_VAR;
 use meethook_transcribe::{
-    Attribution, Diarize, Download, EMBEDDING_MODEL, Engines, FIRERED_VAD_MODEL, FireRedVad,
-    GateSpeechFinder, Isolation, IsolationStage, NEMOTRON_DIARIZATION_DATA,
-    NEMOTRON_DIARIZATION_GRAPH, NemotronDiarizer, VocabularyChoice, VoiceIsolator, WHISPER_MODEL,
-    WhisperEngine, note, run_batch,
+    ASR_MODEL, AsrEngine, Attribution, Diarize, Download, EMBEDDING_MODEL, Engines,
+    FIRERED_VAD_MODEL, FireRedVad, GateSpeechFinder, Isolation, IsolationStage,
+    NEMOTRON_DIARIZATION_DATA, NEMOTRON_DIARIZATION_GRAPH, NemotronDiarizer, VocabularyChoice,
+    VoiceIsolator, note, run_batch,
 };
 
 /// Takes `<root>/write.lock`, or refuses naming whoever holds it.
@@ -145,7 +145,7 @@ fn transcribe_inner(
         || -> std::result::Result<Engines, Box<dyn std::error::Error + Send + Sync>> {
             // Smallest first, so that a first run reaches its slowest download last -- by which
             // point everything else is known to be in place. The VAD weights are 2.3 MB, the
-            // WeSpeaker embedder is 26 MB, and Whisper is 1.6 GB. The Nemotron diarizer's
+            // WeSpeaker embedder is 26 MB, and the speech model is 528 MB. The Nemotron diarizer's
             // 199 MB is the visible reason the first default run is slow, so it is announced.
             let vad = fetch(&models_dir, &FIRERED_VAD_MODEL)?;
             let embedding = fetch(&models_dir, &EMBEDDING_MODEL)?;
@@ -162,7 +162,7 @@ fn transcribe_inner(
             let diarizer = NemotronDiarizer::load(&models_dir, &embedding)?;
             let accelerated = diarizer.accelerated();
             let diarizer: Box<dyn Diarize> = Box::new(diarizer);
-            let whisper = fetch(&models_dir, &WHISPER_MODEL)?;
+            let asr_model = fetch(&models_dir, &ASR_MODEL)?;
             // Only meaningful where a CoreML EP was compiled in: off macOS `accelerated` is
             // always false by construction of the build, and printing "CoreML declined"
             // there would name a component the platform never had.
@@ -175,7 +175,7 @@ fn transcribe_inner(
             #[cfg(not(target_os = "macos"))]
             let _ = accelerated;
 
-            let asr = WhisperEngine::load(&whisper, &vad)?;
+            let asr = AsrEngine::load(&asr_model, &vad)?;
             // Only when isolation is on, and after everything cheaper: the factory only runs
             // when there is real work, so `--no-isolate` and nothing-to-do runs fetch nothing.
             // Failure here never fails the batch; sessions fall back to the plain mic track
@@ -1035,7 +1035,8 @@ mod tests {
         for native in [
             "ONNX Runtime",
             "MLX",
-            "whisper.cpp",
+            "transcribe.cpp",
+            "ggml",
             "Zstandard",
             "VoiceIsolatorMLX",
             "metal-cpp",

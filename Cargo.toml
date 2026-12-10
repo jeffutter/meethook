@@ -229,13 +229,12 @@ realfft = "3.5"
 ropus = "0.12"
 ogg = "0.9"
 
-# whisper.cpp bindings. Base entry carries no backend feature: `metal` is added by
-# meethook-transcribe under `cfg(target_os = "macos")` only, because the Metal path is the
-# crash-prone one (see meethook-transcribe::gpu) and a CPU-only build elsewhere is the
-# intended Linux shape, not a degraded one. Without any backend feature, whisper-rs compiles
-# whisper.cpp for the CPU, and `WhisperContextParameters::use_gpu` defaults to false -- the
-# assertion in meethook-transcribe::asr pins the macOS half of that pairing.
-whisper-rs = { version = "0.16", default-features = false }
+# transcribe.cpp bindings (ggml; Cohere Transcribe Nano is the model). `default-features = false`
+# drops the crate's default `metal` feature: Metal is added by meethook-transcribe under
+# `cfg(target_os = "macos")` only, so a CPU-only build elsewhere is the intended Linux shape,
+# not a degraded one. It must not be linked beside any other ggml (the former `whisper-rs`):
+# the duplicate symbols made a diarization run segfault.
+transcribe-cpp = { version = "~0.6", default-features = false }
 
 # ONNX Runtime bindings, for diarization and speaker embeddings.
 #
@@ -294,12 +293,6 @@ zstd = { version = "0.14", default-features = false }
 # behaviour the pipeline relies on, including the measured capture-path delay.
 sonora = "~0.3"
 
-# Only for `MTLCreateSystemDefaultDevice`, the pre-flight probe in meethook-transcribe::gpu.
-# `default-features = false` is load-bearing: the default feature set is an enormous list
-# covering all of Metal. `MTLDevice` alone is exactly what objc2-core-graphics already
-# depends on -- same version, same single feature -- and that is already in the tree via
-# meethook-record, so this line adds no crates and no extra compilation.
-objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice"] }
 # The menu bar app (`meethook menubar`), in the same binding family as meethook-record, whose tree
 # already holds objc2 and objc2-foundation. AppKit's default features are the whole framework, so
 # only the classes a status item and its menu touch are listed.

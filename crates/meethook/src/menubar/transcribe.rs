@@ -1,6 +1,6 @@
 //! One `meethook transcribe --json-progress` child, owned by the menu bar app.
 //!
-//! Transcription runs in a child process, not a thread, because whisper.cpp and the voice
+//! Transcription runs in a child process, not a thread, because transcribe.cpp and the voice
 //! isolator can crash inside C code that Rust cannot catch (`meethook-transcribe`'s `gpu.rs`),
 //! and a crash there must not end a recording that the app is making at the same time.
 //!
@@ -372,7 +372,7 @@ mod tests {
         );
     }
 
-    /// A child killed by a signal mid-run, as whisper.cpp does, is a failure with a Retry on the
+    /// A child killed by a signal mid-run, as ggml can, is a failure with a Retry on the
     /// menu, and the recorder's half of the menu does not move.
     #[test]
     fn a_crashed_child_shows_retry_and_leaves_the_recorder_alone() {

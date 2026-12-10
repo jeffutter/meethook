@@ -10,7 +10,7 @@
 //! ```text
 //! <root>/
 //!   speakers.json                 enrolled-speaker embedding DB
-//!   vocabulary.toml               optional word lists biasing Whisper (user-authored)
+//!   vocabulary.toml               optional word lists for biasing recognition (user-authored)
 //!   exclusions.json               apps excluded from the mic-activity trigger (user-authored)
 //!   record.lock                   held by a live `record`; keeps a second one out.
 //!                                   Liveness is queryable without taking it -- see

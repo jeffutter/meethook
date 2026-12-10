@@ -68,7 +68,7 @@ use std::path::PathBuf;
 
 pub use aec::{Cleaned, Cleaning, PassThrough, cancel_bleed};
 pub use align::{Alignment, NotMeasurable, measure_reference_lag};
-pub use asr::{AsrSegment, SpeechToText, WhisperEngine};
+pub use asr::{AsrEngine, AsrSegment, SpeechToText};
 pub use attribution::{Attribution, Naming, attributions, resolve_denials};
 pub use audio::{TARGET_RATE, read_track_16k_mono};
 pub use diarize::{Diarization, Diarize, SpeakerTurn};
@@ -91,8 +91,9 @@ pub use mic_isolation::{
 pub use loudness::integrated_lufs;
 pub use merge::merge;
 pub use models::{
-    EMBEDDING_MODEL, FIRERED_VAD_MODEL, NEMOTRON_DIARIZATION_DATA, NEMOTRON_DIARIZATION_GRAPH,
-    NEMOTRON_DIARIZATION_MODELS, VOICE_ISOLATOR_MLX_MODEL, VOICE_ISOLATOR_MODEL, WHISPER_MODEL,
+    ASR_MODEL, EMBEDDING_MODEL, FIRERED_VAD_MODEL, NEMOTRON_DIARIZATION_DATA,
+    NEMOTRON_DIARIZATION_GRAPH, NEMOTRON_DIARIZATION_MODELS, VOICE_ISOLATOR_MLX_MODEL,
+    VOICE_ISOLATOR_MODEL,
 };
 pub use nemotron_diarize::NemotronDiarizer;
 pub use nemotron_graph::{NemotronGraph, StepOutput, encoder_valid};
@@ -421,7 +422,7 @@ pub fn transcribe_session_isolating(
     let mic_segments = asr.transcribe(&mic_for_asr)?;
 
     // Diarize before recognising the speaker track, so a diarization failure costs a
-    // Whisper pass over the meeting that would have been thrown away anyway.
+    // recognition pass over the meeting that would have been thrown away anyway.
     let (diarization, speaker_segments) = if speaker_track.is_empty() {
         (Diarization::default(), Vec::new())
     } else {
@@ -655,17 +656,29 @@ fn transcribe_and_write(
             .vocabulary
             .select(choice.explicit.as_deref(), title)?;
         let dropped = engines.asr.set_vocabulary(&selection.terms);
-        if dropped > 0 {
+        // A recognizer with no vocabulary option (the Cohere Nano engine) ignores the terms and
+        // reports no prompt. Say so once, and record nothing: a record claiming a profile
+        // biased a transcript it never touched would be false.
+        if !selection.terms.is_empty() && engines.asr.vocabulary_prompt().is_none() {
             writeln!(
                 progress,
-                "{}  Note: {dropped} vocabulary terms did not fit the prompt window.",
+                "{}  Note: this speech model has no vocabulary biasing; vocabulary.toml is not applied.",
                 session.id
             )?;
+            None
+        } else {
+            if dropped > 0 {
+                writeln!(
+                    progress,
+                    "{}  Note: {dropped} vocabulary terms did not fit the prompt window.",
+                    session.id
+                )?;
+            }
+            if let Some(profile) = &selection.profile {
+                writeln!(progress, "{}  vocabulary profile: {profile}", session.id)?;
+            }
+            Some(selection.profile)
         }
-        if let Some(profile) = &selection.profile {
-            writeln!(progress, "{}  vocabulary profile: {profile}", session.id)?;
-        }
-        Some(selection.profile)
     } else {
         None
     };
@@ -679,10 +692,10 @@ fn transcribe_and_write(
         progress,
     )?;
     // Re-read rather than returned from `transcribe_session`, which stays a function of the
-    // audio and returns only the transcript. One small JSON read beside a Whisper pass over a
+    // audio and returns only the transcript. One small JSON read beside a recognition pass over a
     // whole meeting is not a cost worth widening that signature for.
     let metadata = session.load_metadata()?;
-    // Read back from the engine: the recorded text must be the text Whisper got.
+    // Read back from the engine: the recorded text must be the text the recognizer got.
     let record = match (vocabulary_profile, engines.asr.vocabulary_prompt()) {
         (Some(profile), Some(prompt)) => Some(meethook_session::VocabularyRecord {
             profile,
@@ -746,7 +759,7 @@ fn clean_mic_track(
 /// no file I/O; re-reading the originals for a 48 kHz mix would cost another ~460 MB of
 /// reading for a band a far end already through a conferencing codec may not even have.
 ///
-/// *Before recognition, not after.* An hour of Whisper interrupted halfway still leaves a
+/// *Before recognition, not after.* An hour of recognition interrupted halfway still leaves a
 /// listenable recording behind, which is the same argument that puts `mic.cleaned.flac` where
 /// it is.
 ///

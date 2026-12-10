@@ -151,7 +151,7 @@ pub struct Transcript {
     pub schema_version: u32,
     pub session_id: SessionId,
     pub turns: Vec<Turn>,
-    /// The vocabulary prompt Whisper was given, so a re-transcribe after editing
+    /// The vocabulary prompt the recognizer was given, so a re-transcribe after editing
     /// `vocabulary.toml` is explainable and reproducible. Absent when no prompt was used.
     ///
     /// Additive and optional, so [`TRANSCRIPT_SCHEMA_VERSION`] stays 2 and older files still
@@ -167,7 +167,7 @@ pub struct Transcript {
 pub struct VocabularyRecord {
     /// The profile (`--vocab` or matched by `match_title`) applied on top of `[global]`; `None` when only `[global]` was.
     pub profile: Option<String>,
-    /// The exact text handed to Whisper as its initial prompt.
+    /// The exact text handed to the recognizer as its prompt.
     pub prompt: String,
 }
 

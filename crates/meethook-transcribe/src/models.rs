@@ -2,26 +2,28 @@
 
 use meethook_models::ModelSpec;
 
-/// The Whisper checkpoint this tool transcribes with.
+/// The speech-recognition checkpoint this tool transcribes with.
 ///
-/// large-v3-turbo: close to large-v3's accuracy at several times the speed, which is the
-/// right trade for turning a finished meeting around rather than for streaming.
+/// Cohere Transcribe 2.0 Nano (Apache-2.0), as a GGUF for `transcribe-cpp`, from
+/// `handy-computer/cohere-transcribe-2.0-nano-gguf`. Q8_0 (528 MB) is the choice. Measured here,
+/// speed does not depend on the quantization (Q8_0 7.4 s against F16 7.8-8.3 s for 10 minutes of
+/// audio, Q4_K_M 7.1-7.6 s), so size and accuracy decide. The repository's own model card
+/// reports LibriSpeech test-clean WER 1.59 for Q8_0 against 1.60 for F16 and BF16, so Q8_0
+/// costs no measured accuracy at 56% of F16's size; Q4_K_M reports the same 1.59 but is a
+/// coarser quantization on a smaller test than this corpus, and 335 MB saves little. Those are
+/// the publisher's numbers, not ours.
 ///
 /// The URL pins an immutable revision, not `main`. `main` is a moving pointer, and a
 /// republished checkpoint would turn a working install into a hash mismatch nobody asked
 /// for. Both values below come from the git-LFS pointer Hugging Face serves at the `raw/`
 /// path (`curl .../raw/<rev>/<file>` prints `oid sha256:...` and `size`), which is how to
-/// get them again without downloading 1.6 GB.
-///
-/// If download size or memory ever becomes a problem, the quantized build of the same model
-/// is `ggml-large-v3-turbo-q5_0.bin`, sha256
-/// `394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2`, 574041195 bytes.
-pub const WHISPER_MODEL: ModelSpec = ModelSpec {
-    file_name: "ggml-large-v3-turbo.bin",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/\
-          5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
-    sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-    size_bytes: 1_624_555_275,
+/// get them again without downloading 528 MB.
+pub const ASR_MODEL: ModelSpec = ModelSpec {
+    file_name: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+    url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/\
+          e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
+    sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+    size_bytes: 527_797_280,
 };
 
 /// The speaker-embedding graph that turns a segment of speech into a voice fingerprint.
@@ -77,7 +79,7 @@ const NEMOTRON_DIR: &str = "nemotron-3-diarization-fp16";
 /// Install both together via [`NEMOTRON_DIARIZATION_MODELS`].
 ///
 /// Revision, hash and size come from the git-LFS pointer at the `raw/` path, as for
-/// [`WHISPER_MODEL`]. A q4f16 variant (73 MB) exists but was not evaluated for accuracy.
+/// [`ASR_MODEL`]. A q4f16 variant (73 MB) exists but was not evaluated for accuracy.
 pub const NEMOTRON_DIARIZATION_GRAPH: ModelSpec = ModelSpec {
     file_name: "nemotron-3-diarization-fp16/model_fp16.onnx",
     url: "https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX/resolve/\
@@ -106,7 +108,7 @@ pub const NEMOTRON_DIARIZATION_DATA: ModelSpec = ModelSpec {
 /// a complex correction to add back through the inverse STFT. See [`crate::VoiceIsolator`].
 ///
 /// The file name is the repository's `voice_isolator_offline.onnx` with underscores turned to
-/// hyphens, to match the other entries in this flat directory. Like [`WHISPER_MODEL`], the
+/// hyphens, to match the other entries in this flat directory. Like [`ASR_MODEL`], the
 /// URL pins an immutable revision and the hash and size come from the git-LFS pointer served at
 /// the `raw/` path.
 pub const VOICE_ISOLATOR_MODEL: ModelSpec = ModelSpec {
@@ -140,7 +142,7 @@ mod tests {
     use std::path::Path;
 
     const ALL: [&ModelSpec; 7] = [
-        &WHISPER_MODEL,
+        &ASR_MODEL,
         &EMBEDDING_MODEL,
         &FIRERED_VAD_MODEL,
         &NEMOTRON_DIARIZATION_GRAPH,

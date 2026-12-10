@@ -27,7 +27,7 @@ into the binary, and our own unpublished crates.
   is deliberately short and has nothing copyleft in it.
 - **A crate that bundles C or C++ source** (a `-sys` crate) is covered by `cargo about` only for
   the crate's own license, not for the bundled code. Those go in the native part below. Today:
-  `whisper-rs-sys` (whisper.cpp), `mlx-sys` (MLX and what MLX fetches), `zstd-sys` (zstd).
+  `transcribe-cpp-sys` (transcribe.cpp and ggml), `mlx-sys` (MLX and what MLX fetches), `zstd-sys` (zstd).
 
 ## Native code: `licenses/native/`
 
@@ -39,14 +39,14 @@ Verbatim upstream texts, listed with their version and how each reaches the bina
 | `onnxruntime.*` | the official `onnxruntime` 1.31.0 macOS wheel on PyPI (`LICENSE`, `ThirdPartyNotices.txt`), matching the version of the static build `ort-sys` downloads |
 | `mlx.LICENSE`, `fmt.LICENSE`, `nlohmann-json.LICENSE`, `gguflib.LICENSE`, `metal-cpp.LICENSE` | the MLX build tree: `target/.../build/mlx-sys-*/out/build/_deps/*-src/` |
 | `mlx-c.LICENSE` | `mlx-sys-0.7.0/src/mlx-c/LICENSE` in the cargo registry |
-| `whisper.cpp.LICENSE` | `whisper-rs-sys-*/whisper.cpp/LICENSE` in the cargo registry |
+| `transcribe.cpp.LICENSE`, `ggml.LICENSE`, `miniz.LICENSE`, `silero-vad.LICENSE` | `transcribe-cpp-sys-*/LICENSE`, `.../ggml/LICENSE`, `.../src/third_party/miniz/LICENSE` and `.../src/third_party/silero_vad/LICENSE` in the cargo registry |
 | `zstd.LICENSE` | `zstd-sys-*/zstd/LICENSE` in the cargo registry (zstd's BSD license) |
 | `VoiceIsolatorMLX.*` | <https://github.com/starkdmi/VoiceIsolatorMLX> at the commit named in `scripts/gen_licenses.py` |
 
 **When one of those is upgraded** (a new ONNX Runtime from `ort`, a new MLX from `mlx-sys`, a
-new `whisper-rs-sys`): replace the text from the new source, update the version in `NATIVE`, and
+new `transcribe-cpp-sys`): replace the text from the new source, update the version in `NATIVE`, and
 regenerate. Nothing checks these versions automatically, so a bump of `ort`, `mlx-sys`,
-`whisper-rs-sys` or `zstd-sys` in `Cargo.toml` is the cue. `MLX.md` lists what else changes with
+`transcribe-cpp-sys` or `zstd-sys` in `Cargo.toml` is the cue. `MLX.md` lists what else changes with
 `mlx-sys`.
 
 Not covered, on purpose: the model weights meethook downloads at run time (they are separate works

@@ -1,12 +1,12 @@
-//! Whether this process can actually reach a Metal device, on the platforms that have one.
+//! Which compute backend speech recognition loads onto: Metal on macOS, the CPU on request or
+//! wherever Metal was not compiled in.
 //!
-//! whisper.cpp is built with the `metal` feature on macOS, so `WhisperContext::new_with_params`
-//! goes straight to the GPU. In an environment where `MTLCreateSystemDefaultDevice()` returns
-//! NULL -- a seatbelt sandbox, CI, a headless SSH session, a VM without GPU passthrough --
-//! ggml's Metal buffer allocation fails, and ggml does not null-check that failure: it hands
-//! the NULL buffer to `ggml_metal_buffer_is_shared`, which dereferences it. The process dies
-//! with SIGSEGV. That happens inside C, so it cannot be caught from Rust; the only fix is to
-//! not get there. Hence a probe, before the load.
+//! In an environment where no Metal device is reachable -- a seatbelt sandbox, CI, a headless SSH
+//! session, a VM without GPU passthrough -- asking transcribe.cpp for `Backend::Metal` fails with
+//! a clean `Error::Backend` at load (checked by hiding the GPU from the process with
+//! `sandbox-exec`). The previous engine, whisper.cpp, instead dereferenced a NULL Metal buffer
+//! and died with SIGSEGV, which is why an earlier version of this module probed for a device
+//! before loading; that probe, and the `objc2-metal` dependency behind it, are gone.
 //!
 //! **The decision: hard failure by default, with `MEETHOOK_CPU=1` as an explicit opt-in.**
 //!
@@ -15,32 +15,24 @@
 //! outcome on healthy hardware, and the fallback is what keeps the intended target working. A
 //! missing Metal device is never a property of the intended target -- an unsandboxed Apple
 //! Silicon Mac always has one -- so it always means the environment is not what the user
-//! thinks it is. Silently moving a 1.6 GB Whisper checkpoint onto the CPU inside an
-//! unattended batch turns that into a ~20x slowdown nobody chose and nobody can see.
+//! thinks it is. Silently moving the recognizer onto the CPU inside an unattended batch turns
+//! that into a several-fold slowdown (4x measured with the Nano model) nobody chose and nobody
+//! can see.
 //!
-//! Off macOS there is no Metal at all: whisper.cpp is compiled for the CPU, `use_gpu` reports
-//! that, and neither the probe nor the error exists in the build. `MEETHOOK_CPU=1` still
+//! Off macOS there is no Metal at all: ggml is compiled for the CPU, [`backend`] says so, and
+//! the refusal cannot happen. `MEETHOOK_CPU=1` still
 //! parses and still means "run on the CPU" -- it is just the only path rather than an opt-out,
 //! which keeps the variable meaningful on every platform rather than half of them.
 //!
 //! The env var is what keeps the error from being a dead end: it names a way forward, and it
-//! already has a consumer -- verification work under the agent sandbox has to run Whisper on
+//! already has a consumer -- verification work under the agent sandbox has to run recognition on
 //! the CPU for exactly this reason. `MEETHOOK_TIMING_DEBUG` and `MEETHOOK_ACTIVITY_DEBUG` in
 //! meethook-record set the naming convention.
 
 use std::ffi::OsStr;
 use std::fmt;
-#[cfg(target_os = "macos")]
-use std::sync::OnceLock;
 
-// objc2-metal's own docs say `MTLCreateSystemDefaultDevice` lives in CoreGraphics and that
-// the caller must link it. That was checked here rather than assumed, and on this SDK the
-// symbol resolves from Metal alone -- link-tested by dropping objc2-core-graphics from this
-// crate and running the probe. If a future SDK or toolchain reinstates the requirement, the
-// fix is to depend on objc2-core-graphics (already in the workspace) rather than to
-// hand-write a `#[link]` stanza, matching how meethook-record reaches that framework.
-#[cfg(target_os = "macos")]
-use objc2_metal::MTLCreateSystemDefaultDevice;
+use transcribe_cpp::Backend;
 
 /// The variable that gives up the GPU, named once because four places quote it.
 ///
@@ -51,7 +43,7 @@ use objc2_metal::MTLCreateSystemDefaultDevice;
 /// dead end this variable exists to avoid.
 pub const CPU_ENV_VAR: &str = "MEETHOOK_CPU";
 
-/// No usable Metal device, and the GPU is the only path compiled in.
+/// No usable Metal device, and the user did not ask for the CPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoMetalDevice(());
 
@@ -71,7 +63,7 @@ impl fmt::Display for NoMetalDevice {
         writeln!(f)?;
         writeln!(
             f,
-            "meethook transcribe runs Whisper on Metal. Some environments hide the GPU even on"
+            "meethook transcribe runs speech recognition on Metal. Some environments hide the GPU even on"
         )?;
         writeln!(
             f,
@@ -82,56 +74,35 @@ impl fmt::Display for NoMetalDevice {
         write!(
             f,
             "Set {CPU_ENV_VAR}=1 to transcribe on the CPU instead. It produces the same \
-             transcript, many times slower."
+             transcript, several times slower."
         )
     }
 }
 
-/// Decides whether Whisper should be loaded onto the GPU, refusing rather than crashing when
-/// it cannot be.
+/// The backend to load the recognizer onto: [`Backend::Cpu`] when `MEETHOOK_CPU` asks for it or
+/// when no GPU backend was compiled in, otherwise [`Backend::Metal`].
 ///
-/// One function rather than a probe plus an env-var reader for the caller to combine: the
-/// three outcomes are one decision, and a caller that assembled them itself could get the
-/// order wrong -- probing first would refuse a run that `MEETHOOK_CPU=1` had already opted
-/// out of needing a device at all.
-///
-/// Returns `Ok(true)` to run on the GPU, `Ok(false)` to run on the CPU by request -- or,
-/// off macOS, because the CPU is the only path compiled in -- and [`NoMetalDevice`] when
-/// there is no device and the user has not asked for the CPU.
-pub fn use_gpu() -> std::result::Result<bool, NoMetalDevice> {
-    if cpu_requested() {
-        return Ok(false);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if metal_device_available() {
-            Ok(true)
-        } else {
-            Err(NoMetalDevice(()))
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // No GPU backend is compiled in on this platform; the CPU is not a fallback, it is
-        // the build. Nothing to probe and nothing to refuse.
-        Ok(false)
+/// `Metal` rather than `Auto`, on purpose: `Auto` falls back to the CPU silently, which turns a
+/// hidden GPU into a transcription several times slower (4x measured: RTFx 116 on Metal, 31 on
+/// the CPU, on one 83 minute track) that nobody chose and nobody can see. `Metal` fails at load
+/// instead, and [`load_error`] turns that failure into the explanation.
+pub fn backend() -> Backend {
+    if cpu_requested() || !cfg!(target_os = "macos") {
+        Backend::Cpu
+    } else {
+        Backend::Metal
     }
 }
 
-/// True when this process can create a Metal device.
-///
-/// Cached: one framework call per process, however many callers ask. The probe is far too
-/// cheap to matter next to a 1.6 GB model load, and caching keeps that true by construction
-/// if it ever gains a second caller.
-#[cfg(target_os = "macos")]
-fn metal_device_available() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    // Device presence, not a trial allocation. NULL from this call is the condition actually
-    // observed in every environment where the segfault reproduces, and it is the necessary
-    // condition for ggml's allocation to have any chance. A trial buffer would be a closer
-    // proxy for `ggml_metal_buffer_init` and still would not cover every allocation ggml
-    // makes; revisit only if a machine that passes this probe still crashes.
-    *AVAILABLE.get_or_init(|| MTLCreateSystemDefaultDevice().is_some())
+/// Explains a failed load: with Metal requested, a backend error means there is no usable
+/// device, which is the one thing the user can do something about.
+pub fn load_error(requested: Backend, error: transcribe_cpp::Error) -> crate::Error {
+    match (requested, &error) {
+        (Backend::Metal, transcribe_cpp::Error::Backend(_)) => NoMetalDevice(()).into(),
+        _ => crate::Error::Asr {
+            source: Box::new(error),
+        },
+    }
 }
 
 /// Whether the user asked to transcribe on the CPU.
@@ -167,7 +138,7 @@ mod tests {
     /// empty variable is the case worth pinning: it is common, and reading it as an opt-in
     /// would put a whole batch on the CPU by accident.
     ///
-    /// Deliberately no test asserting what `use_gpu` returns with the variable unset -- that
+    /// Deliberately no test asserting what `backend` returns with the variable unset -- that
     /// would be asserting the hardware the test happens to run on, not the code.
     #[test]
     fn only_a_non_empty_value_opts_in_to_the_cpu() {

@@ -2,7 +2,7 @@
 //! recogniser, and how to read the timestamps it returns back onto the original track.
 //!
 //! [`crate::FireRedVad`] says where speech is. This module decides what to do with that answer,
-//! and it is deliberately the part with no audio, no model and no `whisper_rs` type in it.
+//! and it is deliberately the part with no audio, no model and no `transcribe_cpp` type in it.
 //! A mistake here is invisible in the worst way: the transcript still reads correctly, and
 //! every turn in it is timed wrongly, which [`crate::merge()`] then interleaves against the
 //! speaker track in the wrong order. Keeping the policy as pure functions over region lists
@@ -53,9 +53,10 @@ const GAP_S: f64 = 0.1;
 /// turn comes back zero-length.
 const MIN_MAPPED_S: f64 = 0.01;
 
-/// The window Whisper decodes at a time. A property of the model, not a setting; it is here
-/// only to turn seconds of spliced audio into the number of decoder passes they cost, which is
-/// the figure that makes the gate's saving legible.
+/// The window Whisper decoded at a time. The Cohere Nano model that replaced it (decision-015)
+/// decodes up to 35 s at a time, so the pass count it yields is an estimate. It is here only to
+/// turn seconds of spliced audio into a number of decoder passes, which is the figure that makes
+/// the gate's saving legible in the report line.
 const WHISPER_WINDOW_S: f64 = 30.0;
 
 /// One stretch of the original track, copied into the spliced buffer at a known offset.
@@ -155,7 +156,7 @@ impl Splice {
     /// If `audio_16k_mono` is not the track the plan was made against. A plan applied to a
     /// different buffer produces a transcript that reads correctly and is timed wrongly, which
     /// no test downstream would notice; the two calls are two lines apart in
-    /// [`crate::WhisperEngine`]'s `transcribe`, so a mismatch is a programming error and is worth
+    /// [`crate::AsrEngine`]'s `transcribe`, so a mismatch is a programming error and is worth
     /// saying so.
     pub(crate) fn build(&self, audio_16k_mono: &[f32]) -> Vec<f32> {
         assert_eq!(
@@ -184,7 +185,7 @@ impl Splice {
     ///    holds no audio of its own to be timed against, and a segment that begins in inserted
     ///    silence is describing the speech that comes after it.
     /// 3. A timestamp past the last piece maps to the last piece's end. Only reachable through
-    ///    the short-track padding in [`crate::WhisperEngine`]'s `transcribe`.
+    ///    the short-track padding in [`crate::AsrEngine`]'s `transcribe`.
     /// 4. `end_s` is clamped to the end of the piece that holds `start_s`. A segment *can*
     ///    span a seam -- the seam is 0.1 s of silence, not a barrier -- and attributing its
     ///    whole span to the region it started in keeps every emitted turn inside real audio.

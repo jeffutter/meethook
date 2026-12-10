@@ -315,7 +315,7 @@ enum Command {
         #[arg(long)]
         json_progress: bool,
 
-        /// Vocabulary profile from vocabulary.toml to bias Whisper with, on top of `[global]`
+        /// Vocabulary profile from vocabulary.toml, on top of `[global]` (not applied by the current speech model)
         ///
         /// One profile per run, never a merge. Without this only `[global]` applies. Naming a
         /// profile the file does not have is an error that lists the ones it does.
@@ -418,7 +418,7 @@ enum Command {
 
     /// Print the third-party license notices
     ///
-    /// meethook includes open-source code -- ONNX Runtime, MLX, whisper.cpp and the Rust crates
+    /// meethook includes open-source code -- ONNX Runtime, MLX, transcribe.cpp and the Rust crates
     /// it is built from -- whose licenses require their notices to travel with the binary. This
     /// prints them, from a copy built in, so a release that is a single file still carries them.
     /// The same text is THIRD_PARTY_LICENSES.md in the repository. Needs no data directory and

@@ -70,7 +70,7 @@ impl Paths {
         self.root.join("speakers.json")
     }
 
-    /// The user's hand-written word lists that bias Whisper toward names and jargon.
+    /// The user's hand-written word lists that bias recognition toward names and jargon.
     pub fn vocabulary_toml(&self) -> PathBuf {
         self.root.join("vocabulary.toml")
     }

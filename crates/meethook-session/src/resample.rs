@@ -1,7 +1,7 @@
 //! Fixed-ratio sample-rate conversion for the tracks meethook writes and reads.
 //!
 //! One streaming implementation shared by the recorder (native capture rate down to the 16 kHz
-//! a raw track is stored at) and by `transcribe` (any rate down to what Whisper accepts), so the
+//! a raw track is stored at) and by `transcribe` (any rate down to what the recognizer accepts), so the
 //! anti-aliasing filter, its delay compensation and the exact output length are decided once.
 //! Push-shaped because both callers have audio arriving in pieces and neither can afford to
 //! hold an hour of 48 kHz audio *and* its 16 kHz result at once (~900 MB).
@@ -19,7 +19,7 @@ use rubato::{Fft, FixedSync, Resampler as _, WindowFunction};
 /// Together with `SUB_CHUNKS` this sets the internal FFT size, and therefore both the
 /// anti-aliasing filter's length and its group delay. These values give a filter of a few
 /// hundred taps and a delay of a few milliseconds -- ample rejection for a 3:1 decimation,
-/// and a delay far below the 10 ms granularity Whisper reports timestamps at.
+/// and a delay far below the 10 ms granularity the recognizer reports timestamps at.
 const CHUNK_FRAMES: usize = 4096;
 const SUB_CHUNKS: usize = 16;
 
