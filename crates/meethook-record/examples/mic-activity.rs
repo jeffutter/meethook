@@ -26,9 +26,9 @@
 //! Reading those three while something will not stop capturing:
 //!
 //! - a holder at `IsRunningInput=true` with `devices=[]` holds *no device at all*. It is still
-//!   counted as the meeting signal, and it is the first thing to suspect: `com.apple.CoreSpeech`
-//!   takes exactly that shape, appearing only while some other process holds input. A real
-//!   meeting app shows a non-empty list instead.
+//!   counted as the meeting signal, and it is the first thing to suspect. `com.apple.CoreSpeech`
+//!   takes that shape, appearing only while some other process holds input, and is excluded by
+//!   bundle id for that reason. A real meeting app shows a non-empty list instead.
 //! - `devices=[]` and `devices=? (status=n)` are different claims -- the HAL answered "none"
 //!   versus the HAL would not answer -- so never read one as the other.
 //! - `on-default=no` is not an acquittal. BlackHole, Loopback and Wave Link devices are their own
