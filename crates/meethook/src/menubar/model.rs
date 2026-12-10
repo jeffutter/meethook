@@ -9,12 +9,21 @@
 
 use std::time::{Duration, Instant};
 
-use meethook_record::MissingPermissions;
-
 use crate::record::{MEETING_CLEARED_CLAUSE, Note, OVERRUN_GRACE, overrun_figure};
 use crate::record_status::{Phase, RunStatus, format_elapsed};
 
 use super::transcribe::{JobEnd, Progress};
+
+/// Which macOS grants recording lacks.
+///
+/// A bin-crate mirror of `meethook_record::MissingPermissions`, which is macOS-only: this module
+/// compiles and is tested everywhere, so it cannot name the record crate. `run.rs`, which is
+/// macOS-only, converts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MissingPermissions {
+    pub screen_recording: bool,
+    pub microphone: bool,
+}
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1108,10 +1117,12 @@ mod tests {
         );
     }
 
-    /// The CLI's wording is the CLI's: the menu's own words do not change it.
+    /// The CLI's wording is the CLI's: the menu's own words do not change it. macOS-only
+    /// because the sentence lives in `meethook_record`, which does not compile elsewhere.
+    #[cfg(target_os = "macos")]
     #[test]
     fn the_cli_permission_message_still_names_the_terminal() {
-        let text = MissingPermissions {
+        let text = meethook_record::MissingPermissions {
             screen_recording: true,
             microphone: true,
         }

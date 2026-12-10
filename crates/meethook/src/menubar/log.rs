@@ -6,19 +6,25 @@
 //! decides, and it names the notes it logs instead of excluding the ones it must not, so a new
 //! note is not logged until someone chooses to.
 
+#[cfg(target_os = "macos")]
 use std::fs::{self, OpenOptions};
+#[cfg(target_os = "macos")]
 use std::io::Write as _;
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
-use meethook_record::MissingPermissions;
-
-use super::model::RunEnd;
+use super::model::{MissingPermissions, RunEnd};
+#[cfg(target_os = "macos")]
 use super::transcribe::JobEnd;
 use crate::record::{Note, overrun_figure};
 
+// The file half is called only by the macOS shell; the line-formatting half below is pure and
+// stays testable everywhere.
+#[cfg(target_os = "macos")]
 /// Past this size the log moves to `meethook.log.1` and starts afresh, so it cannot grow forever.
 const MAX_BYTES: u64 = 1024 * 1024;
 
+#[cfg(target_os = "macos")]
 pub(crate) fn path() -> Option<PathBuf> {
     Some(
         std::env::home_dir()?
@@ -27,6 +33,7 @@ pub(crate) fn path() -> Option<PathBuf> {
     )
 }
 
+#[cfg(target_os = "macos")]
 /// Creates the log if it is not there yet, and says where it is. For the menu's Open Log.
 pub(crate) fn ensure() -> Option<PathBuf> {
     let path = path()?;
@@ -39,6 +46,7 @@ pub(crate) fn ensure() -> Option<PathBuf> {
     Some(path)
 }
 
+#[cfg(target_os = "macos")]
 /// The log, opened for appending, as the stderr of a transcription child. `None` when it cannot
 /// be opened: the child's notes are then dropped rather than the transcription refused.
 ///
@@ -49,12 +57,14 @@ pub(crate) fn child_stderr() -> Option<std::fs::File> {
     OpenOptions::new().append(true).open(path).ok()
 }
 
+#[cfg(target_os = "macos")]
 /// Appends `line` with a timestamp. A failure to write is dropped: the log is never the
 /// recording's problem.
 pub(crate) fn append(line: &str) {
     let _ = try_append(line);
 }
 
+#[cfg(target_os = "macos")]
 fn try_append(line: &str) -> Option<()> {
     let path = path()?;
     fs::create_dir_all(path.parent()?).ok()?;
@@ -126,6 +136,7 @@ pub(crate) fn end_line(end: &RunEnd) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// What to log for a transcription that ended, if anything.
 pub(crate) fn transcribe_end_line(end: &JobEnd) -> Option<String> {
     match end {
