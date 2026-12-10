@@ -8,7 +8,7 @@ use anyhow::Result;
 use meethook_record::{Recorder, preflight};
 use meethook_session::Paths;
 
-use super::model::RunEnd;
+use super::model::{MissingPermissions, RunEnd};
 use crate::record::{Event, LockTaken, Note, Reporter, listen, with_record_lock};
 
 /// A run under way.
@@ -90,7 +90,10 @@ impl Run {
             Ok(Ok(())) => RunEnd::Clean,
             Ok(Err(error)) => {
                 if let Some(meethook_record::Error::Permissions(missing)) = error.downcast_ref() {
-                    RunEnd::Permissions(*missing)
+                    RunEnd::Permissions(MissingPermissions {
+                        screen_recording: missing.screen_recording,
+                        microphone: missing.microphone,
+                    })
                 } else if let Some(taken) = error.downcast_ref::<LockTaken>() {
                     RunEnd::LockTaken {
                         pid: taken.holder.pid,
