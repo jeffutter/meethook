@@ -69,7 +69,8 @@
 //! It also belongs to `record` alone. `enroll`, `transcribe`, `speakers`, `forget` and
 //! `meeting` are safe to run concurrently with a recording and must never be blocked by one --
 //! `enroll` has to be able to bring a stale transcript up to date while the next call is being
-//! captured. There is no flag to opt out of that asymmetry; the policy is enforced by who calls
+//! captured. Their own writes are kept from overlapping by a separate lock on a separate file,
+//! `write.lock` (see [`crate::WriteLock`]), which `record` never takes. There is no flag to opt out of that asymmetry; the policy is enforced by who calls
 //! [`RecordLock::acquire`], which is why it is written here rather than made configurable.
 //!
 //! # Network-mounted roots
@@ -340,7 +341,7 @@ impl AsRawFd for RecordLock {
 /// directly and therefore has to say it: an inherited lock descriptor turns any long-lived
 /// spawned child into a co-owner of the lock that outlives us -- `clips.rs` spawns audio
 /// players, and the interrupt test spawns this very binary under a pty.
-fn open_lock_file(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn open_lock_file(path: &Path) -> Result<std::fs::File> {
     // A path containing an interior NUL is not a path the OS can open either, so refusing here
     // costs nothing real; the error is spelled as the io failure it would become.
     let c_path = CString::new(path.as_os_str().as_bytes())
@@ -369,7 +370,7 @@ fn open_lock_file(path: &Path) -> Result<std::fs::File> {
 /// Whole-file because `l_len == 0` means "to EOF, whatever that becomes", which is what a
 /// mutual-exclusion lock wants: byte ranges would let two holders coexist on either side of an
 /// empty file.
-fn try_ofd_write_lock(fd: RawFd) -> std::io::Result<()> {
+pub(crate) fn try_ofd_write_lock(fd: RawFd) -> std::io::Result<()> {
     // `F_WRLCK` and `SEEK_SET` are `c_int` constants, but `l_type` and `l_whence` are `c_short`
     // on both Apple and Linux gnu (libc 0.2.189, checked for both) -- the same narrowing `as`
     // either platform needs, so the conversions are left to inference rather than spelled out.
@@ -396,7 +397,7 @@ fn try_ofd_write_lock(fd: RawFd) -> std::io::Result<()> {
 /// Written through the held descriptor: truncating and rewriting the file is safe precisely
 /// because the lock is already ours, and doing it without reopening the path keeps a second
 /// descriptor for the same inode out of the process.
-fn write_holder_metadata(file: &std::fs::File, path: &Path) -> Result<()> {
+pub(crate) fn write_holder_metadata(file: &std::fs::File, path: &Path) -> Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     let line = serde_json::json!({
         "pid": std::process::id(),
@@ -416,7 +417,7 @@ fn write_holder_metadata(file: &std::fs::File, path: &Path) -> Result<()> {
 /// Reads the holder's self-description, giving it [`METADATA_WINDOW`] to show up.
 ///
 /// Read-only, and never truncating: a loser must not disturb the winner's message.
-fn read_holder(path: &Path) -> Holder {
+pub(crate) fn read_holder(path: &Path) -> Holder {
     let deadline = Instant::now() + METADATA_WINDOW;
     loop {
         let mut file = match std::fs::File::open(path) {
@@ -493,7 +494,7 @@ fn parse_started(text: &str) -> Option<ZonedDateTime> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use std::os::unix::process::ExitStatusExt;
@@ -508,7 +509,7 @@ mod tests {
     /// fall to the residue `a_spawned_child_does_not_keep_the_lock` polls for. The likely
     /// mechanism (not proven) is that a process being created briefly co-owns every OFD lock
     /// in its parent, so a spawn on one thread makes another thread's release look unfinished.
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         SERIAL
             .lock()

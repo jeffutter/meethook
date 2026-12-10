@@ -481,6 +481,9 @@ Everything meethook writes lives under one root (`~/meethook` by default, overri
   run this tool had that lock long before anything else it needs; where the answer goes silent,
   or the lock refuses outright, is a network-mounted root - there the guard holds against local
   processes only, so a second machine can start a second recorder
+- `write.lock` - held by a live `transcribe`, `enroll`, `forget --yes` or `meeting` (anything that
+  rewrites `speakers.json` or a transcript) so two of them never write at once; the second one
+  refuses and names the first. `record` never takes it, so enrolling works during a call
 
 Nothing here is ever uploaded anywhere; recording, transcription, and enrollment all run
 entirely on-device.

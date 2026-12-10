@@ -590,7 +590,8 @@ pub fn run_batch(
     }
 
     // After the partition, so a batch with nothing to do reads nothing it does not need, and
-    // once for the batch rather than once per session: `enroll` never runs concurrently with
+    // once for the batch rather than once per session: `write.lock` (taken by the caller in
+    // `meethook`'s commands.rs) keeps `enroll` from running concurrently with
     // `transcribe`, so re-reading between sessions would only make a batch's output depend on
     // when each session happened to be reached.
     let speakers = EnrolledSpeakers::read_or_empty(paths)?;

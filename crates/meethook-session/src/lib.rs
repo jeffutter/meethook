@@ -15,6 +15,8 @@
 //!   record.lock                   held by a live `record`; keeps a second one out.
 //!                                   Liveness is queryable without taking it -- see
 //!                                   [`RecordLock::probe`]
+//!   write.lock                    held by a live `transcribe`, `enroll`, `forget --yes` or
+//!                                   `meeting`; keeps their writes from overlapping
 //!   transcript.md.jinja           optional template every transcript.md is rendered through
 //!   models/                       lazily fetched model weights
 //!   sessions/
@@ -49,6 +51,7 @@ mod speakers;
 mod transcript;
 mod transcript_render;
 mod vocabulary;
+mod write_lock;
 
 // The header spelling of the tracks named above. A module rather than a flat re-export
 // because its surface is constructors: `wav::create` reads better than `create_wav`.
@@ -93,6 +96,7 @@ pub use transcript::{
     TranscriptTemplate, TranscriptTime, Turn, VocabularyRecord, VoiceAt, YOU as SPEAKER_YOU,
     unknown_speaker,
 };
+pub use write_lock::{WriteAcquisition, WriteLock};
 
 pub use vocabulary::{Selection, Vocabulary};
 

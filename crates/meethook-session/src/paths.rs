@@ -35,6 +35,9 @@ const TRANSCRIPT_TEMPLATE: &str = "transcript.md.jinja";
 /// -- see [`Paths::record_lock`].
 const RECORD_LOCK: &str = "record.lock";
 
+/// The writer guard for `speakers.json` and the transcripts: see [`Paths::write_lock`].
+const WRITE_LOCK: &str = "write.lock";
+
 /// The meethook data directory and everything directly under it.
 ///
 /// Construct one from the resolved root (`--root`, `$MEETHOOK_ROOT`, or `~/meethook`) and
@@ -107,6 +110,17 @@ impl Paths {
     /// root, not that one is running now.
     pub fn record_lock(&self) -> PathBuf {
         self.root.join(RECORD_LOCK)
+    }
+
+    /// The file `transcribe`, `enroll`, `forget --yes` and `meeting` hold an advisory lock on so
+    /// that no two of them write the root's shared state at once.
+    ///
+    /// Separate from [`Paths::record_lock`] on purpose: `enroll` must work while a call is being
+    /// recorded, so `record` never takes this one. Like that file it is written by meethook (the
+    /// holder's own account of itself, messaging only) by
+    /// [`WriteLock::acquire`](crate::WriteLock::acquire), and never deleted.
+    pub fn write_lock(&self) -> PathBuf {
+        self.root.join(WRITE_LOCK)
     }
 
     pub fn session(&self, id: &SessionId) -> SessionPaths {

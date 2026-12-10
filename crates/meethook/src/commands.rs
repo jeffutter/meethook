@@ -16,7 +16,8 @@ use meethook_enroll::{
 };
 use meethook_models::{ModelSpec, ensure_model};
 use meethook_session::{
-    Classification, Paths, RootNow, SessionId, TranscriptTemplate, discover_sessions,
+    Classification, Holder, Paths, RootNow, SessionId, TranscriptTemplate, WriteAcquisition,
+    WriteLock, discover_sessions,
 };
 
 use crate::EnrollArgs;
@@ -30,6 +31,50 @@ use meethook_transcribe::{
     NEMOTRON_DIARIZATION_GRAPH, NemotronDiarizer, VocabularyChoice, VoiceIsolator, WHISPER_MODEL,
     WhisperEngine, note, run_batch,
 };
+
+/// Takes `<root>/write.lock`, or refuses naming whoever holds it.
+///
+/// Called by every command that rewrites `speakers.json` or a transcript, after its read-only
+/// early exits. It is never waited on: `enroll` is interactive, and a refusal that names the
+/// holder beats a silent hang. `record` never calls this, so enrolling works during a call.
+pub(crate) fn take_write_lock(paths: &Paths, command: &str) -> Result<WriteLock> {
+    match WriteLock::acquire(paths)? {
+        WriteAcquisition::Held(lock) => Ok(lock),
+        WriteAcquisition::Taken(holder) => bail!(write_refusal(paths, command, &holder)),
+    }
+}
+
+/// The sentence for a refused write: what cannot run, who is in the way, and what to do.
+fn write_refusal(paths: &Paths, command: &str, holder: &Holder) -> String {
+    let mut message = format!(
+        "meethook {command} cannot start: another meethook command is writing to {}.\n\n",
+        paths.root().display()
+    );
+    match holder.pid {
+        Some(pid) => message.push_str(&format!(
+            "  {} is held by pid {pid}\n",
+            paths.write_lock().display()
+        )),
+        None => message.push_str(&format!(
+            "  {} is held by a live process whose pid is unknown\n",
+            paths.write_lock().display()
+        )),
+    }
+    if let Some(started) = &holder.started {
+        message.push_str(&format!(
+            "  started {}\n",
+            started.strftime("%Y-%m-%d %H:%M:%S %:z")
+        ));
+    }
+    if let Some(argv) = &holder.argv {
+        message.push_str(&format!("  command {argv}\n"));
+    }
+    message.push_str(
+        "\nTry again when it finishes. Deleting write.lock does nothing: the lock is held by the \
+         running process, not by the file.",
+    );
+    message
+}
 
 /// Transcribes recorded sessions.
 ///
@@ -54,15 +99,18 @@ pub fn transcribe(
         meethook_transcribe::set_json_events(true);
         meethook_transcribe::exit_when_stdin_closes();
     }
-    let result = transcribe_inner(
-        paths,
-        session_ids,
-        force,
-        isolate,
-        template,
-        mixdown_settings,
-        vocab,
-    );
+    // Inside the result so a refusal still emits `run_failed` under `--json-progress`.
+    let result = take_write_lock(paths, "transcribe").and_then(|_write_lock| {
+        transcribe_inner(
+            paths,
+            session_ids,
+            force,
+            isolate,
+            template,
+            mixdown_settings,
+            vocab,
+        )
+    });
     if json_progress && let Err(e) = &result {
         meethook_transcribe::emit(
             serde_json::json!({"event": "run_failed", "error": format!("{e:#}")}),
@@ -253,6 +301,8 @@ pub fn enroll(paths: &Paths, args: &EnrollArgs, template: Option<&Path>) -> Resu
     // this function's only remaining job is the summary below -- which has to print with nothing
     // of `ask`'s still holding the screen.
     let chosen = answerer(args.name.is_some(), args.plain, Tty::current());
+    // Named, never `_`: released when `enroll` returns.
+    let _write_lock = take_write_lock(paths, "enroll")?;
     let report = ask(paths, &requested, args, &template, chosen)?;
     // The last thing the command writes, so the lock on stdout dies with the function.
     let mut out = io::stdout().lock();
@@ -625,6 +675,11 @@ pub fn forget(
         Confirm::Preview
     };
 
+    // Only a confirmed removal writes; the preview must keep working while a writer is running.
+    let _write_lock = match confirm {
+        Confirm::Confirmed => Some(take_write_lock(paths, "forget")?),
+        Confirm::Preview => None,
+    };
     let removal = match run_forget(paths, &target, confirm, &template, &mut io::stdout())? {
         // The detail -- the path, and what *is* stored -- has already been printed, so this only
         // has to make the exit status say the request was not served.
@@ -696,6 +751,12 @@ pub fn meeting(
         // gives at its own call to this -- the calendar is an enrichment, not a prerequisite.
         println!("{problem}");
     }
+
+    // `Show` only reads, so it runs while a writer holds the lock.
+    let _write_lock = match choice {
+        MeetingChoice::Show => None,
+        _ => Some(take_write_lock(paths, "meeting")?),
+    };
 
     match run_meeting(
         paths,

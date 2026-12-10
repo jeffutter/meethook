@@ -182,6 +182,9 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 walk(&path, base, out);
+            } else if path.file_name().is_some_and(|name| name == "write.lock") {
+                // The writer guard: its contents are the last holder's pid and start time, so
+                // every writing run rewrites it. Not state a pass could have damaged.
             } else {
                 out.insert(
                     path.strip_prefix(base).unwrap().to_path_buf(),
