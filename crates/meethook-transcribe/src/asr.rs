@@ -3,7 +3,9 @@
 use std::path::Path;
 use std::sync::Once;
 
-use transcribe_cpp::{Backend, Model, ModelOptions, RunOptions, Session, TimestampKind};
+use transcribe_cpp::{
+    Backend, Feature, Model, ModelOptions, RunOptions, Session, TimestampKind, TranscriptStyle,
+};
 
 use crate::audio::TARGET_RATE;
 use crate::gate;
@@ -108,6 +110,7 @@ pub struct AsrEngine {
     vad: FireRedVad,
     tuning: VadTuning,
     accelerated: bool,
+    style: TranscriptStyle,
 }
 
 impl AsrEngine {
@@ -126,7 +129,12 @@ impl AsrEngine {
     /// `vad_model_path` is [`crate::FIRERED_VAD_MODEL`], and it is loaded **first**: 2.3 MB on
     /// the CPU, so a missing or truncated file fails in under a second rather than after the
     /// checkpoint has been read and uploaded to the GPU.
-    pub fn load(model_path: &Path, vad_model_path: &Path) -> Result<AsrEngine> {
+    ///
+    /// `clean` asks the model to drop fillers, repetitions and false starts; otherwise the
+    /// model's shipped default is used (verbatim for Cohere Transcribe 2). A checkpoint that
+    /// cannot honour `clean` is an error here: the library would only log a warning and hand
+    /// back verbatim text, which would silently ignore what the caller asked for.
+    pub fn load(model_path: &Path, vad_model_path: &Path, clean: bool) -> Result<AsrEngine> {
         install_logging_hooks();
 
         let vad = FireRedVad::load(vad_model_path)?;
@@ -141,6 +149,16 @@ impl AsrEngine {
         };
         let model =
             Model::load_with(model_path, &options).map_err(|e| gpu::load_error(backend, e))?;
+        let style = if clean {
+            if !model.supports(Feature::TranscriptStyle) {
+                return Err(Error::Asr {
+                    source: "this speech model has no clean transcript style".into(),
+                });
+            }
+            TranscriptStyle::Clean
+        } else {
+            TranscriptStyle::Default
+        };
         let session = model.session().map_err(asr)?;
 
         Ok(AsrEngine {
@@ -148,6 +166,7 @@ impl AsrEngine {
             vad,
             tuning: gate_tuning(),
             accelerated: backend != Backend::Cpu,
+            style,
         })
     }
 
@@ -283,6 +302,7 @@ impl AsrEngine {
             language: Some(LANGUAGE.to_string()),
             // Word rows are what `sentences` builds segments from.
             timestamps: TimestampKind::Word,
+            transcript_style: self.style,
             ..RunOptions::default()
         };
         let phase = crate::progress::Phase::start("transcribing speech");

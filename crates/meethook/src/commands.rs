@@ -86,6 +86,7 @@ pub fn transcribe(
     session_ids: &[String],
     force: bool,
     isolate: bool,
+    clean: bool,
     template: Option<&Path>,
     mixdown_settings: meethook_transcribe::mixdown::Settings,
     vocab: Option<&str>,
@@ -105,6 +106,7 @@ pub fn transcribe(
             session_ids,
             force,
             isolate,
+            clean,
             template,
             mixdown_settings,
             vocab,
@@ -124,6 +126,7 @@ fn transcribe_inner(
     session_ids: &[String],
     force: bool,
     isolate: bool,
+    clean: bool,
     template: Option<&Path>,
     mixdown_settings: meethook_transcribe::mixdown::Settings,
     vocab: Option<&str>,
@@ -162,7 +165,7 @@ fn transcribe_inner(
             let diarizer: Box<dyn Diarize> = Box::new(diarizer);
             let asr_model = fetch(&models_dir, &ASR_MODEL)?;
 
-            let asr = AsrEngine::load(&asr_model, &vad)?;
+            let asr = AsrEngine::load(&asr_model, &vad, clean)?;
             let isolation = if isolate {
                 open_isolation(&vad)?
             } else {

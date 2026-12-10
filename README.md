@@ -320,6 +320,7 @@ discovered session that doesn't already have a transcript is considered.
 | `--target-lufs <LUFS>` | -16 | Loudness each track is normalized to before mixing, in LUFS |
 | `--max-boost-db <DB>` | 18 | Most a quiet track may be turned up on its way to the target, in dB |
 | `--no-isolate` | off (isolation is on) | Skip mic isolation for this run; see below |
+| `--clean` | off (verbatim) | Remove fillers, repetitions and false starts from the transcript for this run |
 | `--json-progress` | off | Print progress as JSON lines on stdout for a parent program (events: `session_started`, `phase` at most every 5 s, `session_finished`, `session_failed`, `session_skipped`, `download`, `run_finished`, `run_failed`). The process exits when stdin reaches end of file, so the parent must hold stdin open as a pipe; `/dev/null` ends the run at once |
 | `--vocab <NAME>` | none | Apply the `[profile.<NAME>]` word list from `vocabulary.toml` on top of `[global]`; overrides `match_title` matching; see below |
 

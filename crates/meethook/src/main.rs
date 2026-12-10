@@ -303,6 +303,15 @@ enum Command {
         #[arg(long)]
         no_isolate: bool,
 
+        /// Remove fillers, repetitions and false starts from the transcript
+        ///
+        /// By default the speech model transcribes verbatim, keeping what was said as said.
+        /// With --clean it drops disfluencies ("um", repeated words, false starts). It applies
+        /// to this run only and is not recorded in the session, so re-running without --force
+        /// skips a session that already has a transcript whichever style made it.
+        #[arg(long)]
+        clean: bool,
+
         /// Report progress as JSON lines on stdout, for a parent program to read
         ///
         /// Stdout then carries only one JSON object per line, tagged by "event":
@@ -619,6 +628,7 @@ fn main() -> Result<()> {
             session_ids,
             force,
             no_isolate,
+            clean,
             json_progress,
             vocab,
             bitrate,
@@ -630,6 +640,7 @@ fn main() -> Result<()> {
             &session_ids,
             force,
             !no_isolate,
+            clean,
             template,
             mixdown::Settings {
                 bitrate_bps: bitrate,
