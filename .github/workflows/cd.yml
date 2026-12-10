@@ -233,7 +233,13 @@ jobs:
             exit 0
           fi
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/Meethook-${tag}-macos-arm64.zip"
-          hash=$(nix store prefetch-file --unpack --json "$url" | jq -r .hash)
+          # The flake's fetchzip uses stripRoot = false, so the hash must cover the unzipped tree
+          # with Meethook.app/ kept. `nix store prefetch-file --unpack` strips that single top
+          # directory and gives a hash fetchzip rejects.
+          tmp=$(mktemp -d)
+          curl -fsSL "$url" -o "$tmp/app.zip"
+          unzip -q "$tmp/app.zip" -d "$tmp/app"
+          hash=$(nix hash path --sri "$tmp/app")
           jq -n --arg version "${tag#v}" --arg url "$url" --arg hash "$hash" \
             '{version: $version, url: $url, hash: $hash}' > nix/app-release.json
           git config user.name "github-actions[bot]"
