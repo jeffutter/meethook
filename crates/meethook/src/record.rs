@@ -2502,6 +2502,7 @@ mod tests {
     /// own channel, and owns the data directory only while it is running.
     #[test]
     fn a_second_run_in_the_same_process_records_and_each_run_frees_the_lock() {
+        let _serial = crate::os_lock_serial();
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::new(root.path());
 
@@ -2527,6 +2528,7 @@ mod tests {
     /// A run that fails to start -- a missing grant, say -- must not keep the next one out.
     #[test]
     fn a_run_that_fails_frees_the_lock() {
+        let _serial = crate::os_lock_serial();
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::new(root.path());
 
@@ -2541,6 +2543,7 @@ mod tests {
     /// line prints it, and must keep printing the refusal.
     #[test]
     fn losing_the_lock_is_a_typed_error_that_prints_the_refusal() {
+        let _serial = crate::os_lock_serial();
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::new(root.path());
 

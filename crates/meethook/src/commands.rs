@@ -1166,6 +1166,7 @@ mod tests {
     /// never having held the lock at all.
     #[test]
     fn a_live_recorder_is_said_once_and_no_directory_is_called_interrupted() {
+        let _serial = crate::os_lock_serial();
         let root = tempfile::tempdir().unwrap();
         let paths = meethook_session::Paths::new(root.path());
         placeholder_session(&paths, "20260809-052500", &[]);
@@ -1214,6 +1215,7 @@ mod tests {
     /// applies to nothing below it.
     #[test]
     fn a_live_recorder_says_nothing_when_no_directory_could_be_the_call() {
+        let _serial = crate::os_lock_serial();
         let root = tempfile::tempdir().unwrap();
         let paths = meethook_session::Paths::new(root.path());
         placeholder_session(

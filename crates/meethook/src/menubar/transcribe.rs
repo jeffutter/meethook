@@ -294,6 +294,7 @@ mod tests {
 
     #[test]
     fn events_arrive_in_order_and_a_finished_run_is_a_success() {
+        let _serial = crate::os_lock_serial();
         let finish = r#"echo '{"event":"run_finished","transcribed":2,"skipped":0,"failed":1}'"#;
         let mut job = sh(&format!("{STARTED}; {PHASE}; echo 'not json'; {finish}"));
         let seen = drain(&mut job);
@@ -329,6 +330,7 @@ mod tests {
 
     #[test]
     fn unknown_and_malformed_lines_are_heard_but_say_nothing() {
+        let _serial = crate::os_lock_serial();
         for line in [
             "",
             "{",
@@ -348,6 +350,7 @@ mod tests {
 
     #[test]
     fn a_reported_failure_is_the_outcome_even_when_the_child_exits_cleanly() {
+        let _serial = crate::os_lock_serial();
         let mut job = sh(r#"echo '{"event":"run_failed","error":"another meethook is writing"}'"#);
         drain(&mut job);
         assert_eq!(
@@ -358,6 +361,7 @@ mod tests {
 
     #[test]
     fn exiting_without_a_result_is_a_failure_never_a_success() {
+        let _serial = crate::os_lock_serial();
         let mut job = sh("exit 0");
         drain(&mut job);
         assert_eq!(
@@ -376,6 +380,7 @@ mod tests {
     /// menu, and the recorder's half of the menu does not move.
     #[test]
     fn a_crashed_child_shows_retry_and_leaves_the_recorder_alone() {
+        let _serial = crate::os_lock_serial();
         let t = Instant::now();
         let mut model = MenuModel::new();
         model.run_started();
@@ -429,6 +434,7 @@ mod tests {
     /// the process at once.
     #[test]
     fn a_hung_child_is_shown_as_stalled_and_cancel_kills_it() {
+        let _serial = crate::os_lock_serial();
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("pid");
         let script = format!("echo $$ > '{}'; {PHASE}; exec sleep 600", pidfile.display());
@@ -470,6 +476,7 @@ mod tests {
     /// Dropping the job is what a quit does: no child outlives it.
     #[test]
     fn dropping_a_job_leaves_no_process_behind() {
+        let _serial = crate::os_lock_serial();
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("pid");
         let mut job = sh(&format!(
@@ -498,6 +505,7 @@ mod tests {
     /// crate; this proves the job keeps its end open, and that closing it is what ends a child.
     #[test]
     fn the_job_holds_the_childs_stdin_open_until_it_goes() {
+        let _serial = crate::os_lock_serial();
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("gone");
         let mut job = sh(&format!(

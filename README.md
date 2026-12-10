@@ -55,7 +55,7 @@ tags it `v1.2.3-nix`; the source is otherwise identical. `main` keeps an empty h
 
 `meethook-app-unsigned` builds the app locally with an ad-hoc signature. macOS identifies that by
 the hash of the build, so the permissions must be granted again after every update. It builds
-unsandboxed, because it needs Apple's `codesign`.
+unsandboxed, because of the Metal Toolchain and Apple's `codesign`.
 
 ### Release binaries
 

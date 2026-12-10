@@ -126,6 +126,12 @@
 
           craneLib = crane.mkLib pkgs;
 
+          # macOS only: an `xcrun` that finds the host Xcode's Metal compiler, which ggml's CMake
+          # build (inside `transcribe-cpp-sys`) needs to compile its Metal kernels. Used by the dev
+          # shell and the unsandboxed macOS package below, which can reach the host Xcode. See
+          # nix/xcrun-metal-shim.sh.
+          xcrunMetalShim = pkgs.writeScriptBin "xcrun" (builtins.readFile ./nix/xcrun-metal-shim.sh);
+
           # Single source of truth for the package version -- read from the root workspace's
           # [workspace.package] table, which every crate here inherits via
           # `version.workspace = true` (see Cargo.toml), so the flake never drifts out of sync
@@ -141,23 +147,37 @@
           # it exactly as a local `cargo build --workspace` already does.
           src = nixpkgs.lib.cleanSourceWith { src = craneLib.path ./.; };
 
-          # One package, built in the sandbox on every platform: nothing here needs the host's
-          # Xcode.
+          # One package on every platform. On macOS it compiles ggml's Metal kernels with the host
+          # Xcode's Metal Toolchain, which a sandboxed build cannot reach, so it sets `__noChroot`:
+          # it builds where nix's `sandbox` is `false` (the macOS default) or `relaxed`, and Nix
+          # refuses it where `sandbox = true`. Elsewhere it is sandboxed.
           commonArgs = {
             inherit src;
             buildInputs = commonBuildInputs;
             nativeBuildInputs = commonNativeBuildInputs;
             cargoExtraArgs = "--locked";
           }
-          // commonEnv;
+          // commonEnv
+          // nixpkgs.lib.optionalAttrs isMacos {
+            __noChroot = true;
+            # Ahead of nix's xcrun stub, so the ggml build can compile Metal; see the definition.
+            preBuild = ''
+              export PATH="${xcrunMetalShim}/bin:$PATH"
+            '';
+          };
 
           # version is deliberately NOT the release version here: buildDepsOnly's output only
           # depends on Cargo.lock, but Nix hashes a derivation's name (pname-version) into its
           # store path, so tying this to the release version would invalidate the deps cache
           # on every release even when no dependency actually changed.
-          cargoArtifacts = craneLib.buildDepsOnly (
-            commonArgs // { pname = "meethook-workspace"; version = "deps"; }
-          );
+          # On macOS the package builds in one derivation: unsandboxed builds run in a random
+          # directory, and the CMake output of the native crates does not survive the move to a
+          # second one.
+          cargoArtifacts =
+            if isMacos then null
+            else craneLib.buildDepsOnly (
+              commonArgs // { pname = "meethook-workspace"; version = "deps"; }
+            );
 
           # doCheck is off: CI's `test` job already runs the full suite via `cargo nextest`
           # on every push, including the AEC3/onnxruntime fixtures that a Nix build
@@ -191,7 +211,8 @@
           #
           # `meethook-app-unsigned` is the local build: ad-hoc signed, which macOS identifies by
           # the hash of this build, so grants must be repeated after every update. It is unsandboxed
-          # because it uses Apple's /usr/bin/codesign, which a sandboxed build cannot reach.
+          # like the `meethook` package, and uses Apple's /usr/bin/codesign, which a sandboxed
+          # build cannot reach.
           appRelease = builtins.fromJSON (builtins.readFile ./nix/app-release.json);
           appPinned = appRelease.hash != "";
           meethook-app =
@@ -250,7 +271,10 @@
             buildInputs = devShellBuildInputs;
             nativeBuildInputs = commonNativeBuildInputs;
 
-            shellHook = ''
+            shellHook = nixpkgs.lib.optionalString isMacos ''
+              # Ahead of nix's xcrun stub, so the ggml build can compile Metal; see the definition.
+              export PATH="${xcrunMetalShim}/bin:$PATH"
+            '' + ''
               # Rewrites .git/hooks/{pre-commit,pre-push} from lefthook.yml.
               # Idempotent and safe to re-run on every activation.
               lefthook install > /dev/null

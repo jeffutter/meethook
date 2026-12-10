@@ -673,6 +673,20 @@ fn resolve_root(explicit: Option<PathBuf>) -> Result<PathBuf> {
     Ok(home.join("meethook"))
 }
 
+/// Serialises the tests that hold or probe a `record.lock` with the tests that spawn a process.
+///
+/// A process being created briefly co-owns every OFD lock in its parent, so a lock another
+/// thread just released reads as held (the same effect `meethook-session`'s `record_lock` tests
+/// guard against; observed there as a 37% failure rate). Without this, a spawn in the menu bar's
+/// transcribe tests turned the record-lock tests here red on most full runs of this binary.
+#[cfg(test)]
+pub(crate) fn os_lock_serial() -> std::sync::MutexGuard<'static, ()> {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
