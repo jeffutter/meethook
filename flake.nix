@@ -233,6 +233,10 @@
                 installPhase = ''
                   mkdir -p "$out/Applications"
                   cp -R Meethook.app "$out/Applications/Meethook.app"
+                  # The CLI is the bundle's own executable, so one signed binary serves both. The
+                  # symlink sits outside the sealed bundle and does not touch the signature.
+                  mkdir -p "$out/bin"
+                  ln -s "$out/Applications/Meethook.app/Contents/MacOS/meethook" "$out/bin/meethook"
                 '';
               }
             else
@@ -247,6 +251,8 @@
               mkdir -p "$out/Applications"
               INFO_PLIST_TEMPLATE=${./nix/Info.plist.in} bash ${./scripts/bundle-app.sh} ${meethook}/bin/meethook ${version} "$out/Applications"
               /usr/bin/codesign --force --deep --sign - "$out/Applications/Meethook.app"
+              mkdir -p "$out/bin"
+              ln -s "$out/Applications/Meethook.app/Contents/MacOS/meethook" "$out/bin/meethook"
             '';
         in
         {
