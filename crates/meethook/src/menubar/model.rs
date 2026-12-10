@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use crate::record::Note;
+use crate::record::{MEETING_CLEARED_CLAUSE, Note};
 use crate::record_status::{Phase, RunStatus, format_elapsed};
 
 /// How a run ended.
@@ -41,6 +41,42 @@ pub(crate) struct MenuView {
     pub start_stop: StartStop,
     pub start_stop_enabled: bool,
     pub stop_recording_enabled: bool,
+    pub meeting: MeetingView,
+}
+
+/// The longest title the menu shows whole, in characters.
+const TITLE_CHARS: usize = 48;
+
+/// The live session's meeting, as the menu may show it.
+///
+/// Titles and the fit's caveat only. Attendees, the calendar's name, times and invite contents
+/// have no field here, so they cannot reach the menu (decision-008 keeps names to the TUI's
+/// roster pane).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MeetingView {
+    /// The line saying what is attached. `None` hides the whole section: no session is recording.
+    pub current: Option<String>,
+    pub offers: Vec<OfferRow>,
+    /// Said, disabled, in place of the offers when there are none.
+    pub empty_note: Option<String>,
+    pub can_remove: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OfferRow {
+    pub title: String,
+    /// How a click addresses the offer to the run. Never rendered.
+    pub event_id: String,
+    pub checked: bool,
+}
+
+/// `text` cut to `max` characters, with an ellipsis marking a cut.
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// Which of the two things the one start/stop item does.
@@ -156,6 +192,7 @@ impl MenuModel {
                 start_stop: StartStop::Start,
                 start_stop_enabled: true,
                 stop_recording_enabled: false,
+                meeting: MeetingView::default(),
             },
             RunState::On(live) => {
                 let (headline, icon) = live.headline(now);
@@ -166,6 +203,7 @@ impl MenuModel {
                     start_stop: StartStop::Stop,
                     start_stop_enabled: !live.stopping,
                     stop_recording_enabled: !live.stopping && live.status.can_stop_session(),
+                    meeting: live.meeting_view(),
                 }
             }
         }
@@ -173,6 +211,42 @@ impl MenuModel {
 }
 
 impl Live {
+    /// The meeting section: empty unless a session is recording and the run is not stopping.
+    fn meeting_view(&self) -> MeetingView {
+        let status = &self.status;
+        if self.stopping || !status.can_stop_session() {
+            return MeetingView::default();
+        }
+        let current = if status.cleared {
+            format!("Meeting: {MEETING_CLEARED_CLAUSE}")
+        } else {
+            match status.settled.as_ref().or(status.guess.as_ref()) {
+                Some(label) => format!("Meeting: {}", label.clause()),
+                None => "Meeting: none attached".to_owned(),
+            }
+        };
+        let attached = if status.cleared {
+            None
+        } else {
+            status.settled.as_ref().or(status.guess.as_ref())
+        };
+        let offers = status
+            .offered
+            .iter()
+            .map(|offer| OfferRow {
+                title: shorten(&offer.title, TITLE_CHARS),
+                event_id: offer.event_id.clone(),
+                checked: attached.is_some_and(|label| label.event_id == offer.event_id),
+            })
+            .collect::<Vec<_>>();
+        MeetingView {
+            current: Some(current),
+            empty_note: offers.is_empty().then(|| "No meetings offered".to_owned()),
+            offers,
+            can_remove: status.can_clear_meeting(),
+        }
+    }
+
     fn headline(&self, now: Instant) -> (String, Icon) {
         let phase = self.status.phase;
         if self.stopping {
@@ -208,7 +282,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::record_status::fixtures::{recorded, started};
+    use crate::record_status::fixtures::{meeting_of, offer_of, recorded, started};
+    use meethook_enroll::MeetingLabel;
+    use meethook_session::MeetingFit;
 
     fn after(origin: Instant, secs: u64) -> Instant {
         origin + Duration::from_secs(secs)
@@ -421,5 +497,165 @@ mod tests {
         assert!(m.quit_must_wait());
         m.run_ended(RunEnd::Clean);
         assert!(!m.quit_must_wait());
+    }
+
+    fn offered(ids: &[(&str, &str)], guess: Option<(&str, MeetingFit)>) -> Note {
+        Note::MeetingOffered {
+            offered: ids.iter().map(|(id, title)| offer_of(id, title)).collect(),
+            guess: guess.map(|(id, fit)| {
+                let title = ids.iter().find(|(i, _)| *i == id).unwrap().1;
+                MeetingLabel::from(&meeting_of(id, title).with_fit(fit))
+            }),
+        }
+    }
+
+    fn recording(notes: &[Note]) -> MenuModel {
+        let t = Instant::now();
+        let mut m = running(&[Note::Watching, started(1)], t);
+        for note in notes {
+            m.note(note, t);
+        }
+        m
+    }
+
+    fn checked(view: &MeetingView) -> Vec<&str> {
+        view.offers
+            .iter()
+            .filter(|row| row.checked)
+            .map(|row| row.event_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_guess_is_shown_by_title_and_a_weak_fit_carries_its_caveat() {
+        let t = Instant::now();
+        let both = [("A", "Standup"), ("B", "Retro")];
+        let strong = recording(&[offered(&both, Some(("A", MeetingFit::Started)))]);
+        let view = strong.view(t).meeting;
+        assert_eq!(view.current.as_deref(), Some("Meeting: Standup"));
+        assert_eq!(checked(&view), ["A"]);
+        assert_eq!(view.offers.len(), 2);
+        assert!(view.can_remove);
+        assert_eq!(view.empty_note, None);
+
+        let weak = recording(&[offered(&both, Some(("B", MeetingFit::JoinedLate)))]);
+        let view = weak.view(t).meeting;
+        let current = view.current.unwrap();
+        assert!(
+            current.starts_with("Meeting: Retro  (uncertain:"),
+            "{current}"
+        );
+        assert_eq!(checked(&weak.view(t).meeting), ["B"]);
+
+        let none = recording(&[offered(&both, None)]);
+        let view = none.view(t).meeting;
+        assert_eq!(view.current.as_deref(), Some("Meeting: none attached"));
+        assert!(checked(&view).is_empty());
+    }
+
+    #[test]
+    fn a_pick_moves_the_check_and_a_removal_is_stated_and_can_be_undone() {
+        let t = Instant::now();
+        let both = [("A", "Standup"), ("B", "Retro")];
+        let mut m = recording(&[offered(&both, Some(("A", MeetingFit::Started)))]);
+
+        let pick = MeetingLabel::from(&meeting_of("B", "Retro").with_fit(MeetingFit::Confirmed));
+        m.note(
+            &Note::MeetingSettled {
+                label: pick.clone(),
+            },
+            t,
+        );
+        let view = m.view(t).meeting;
+        assert_eq!(view.current.as_deref(), Some("Meeting: Retro"));
+        assert_eq!(checked(&view), ["B"]);
+
+        m.note(&Note::MeetingCleared, t);
+        let view = m.view(t).meeting;
+        assert_eq!(
+            view.current.as_deref(),
+            Some("Meeting: none (cleared by hand)")
+        );
+        assert!(checked(&view).is_empty());
+        assert_eq!(view.offers.len(), 2, "offers stay so a re-pick works");
+        assert!(!view.can_remove);
+
+        m.note(&Note::MeetingSettled { label: pick }, t);
+        assert_eq!(checked(&m.view(t).meeting), ["B"]);
+        assert!(m.view(t).meeting.can_remove);
+
+        // A new session forgets the lot.
+        m.note(&recorded(1, None), t);
+        m.note(&started(2), t);
+        let view = m.view(t).meeting;
+        assert_eq!(view.current.as_deref(), Some("Meeting: none attached"));
+        assert!(view.offers.is_empty());
+    }
+
+    #[test]
+    fn with_nothing_offered_the_menu_says_so_and_a_guess_can_still_be_removed() {
+        let t = Instant::now();
+        let m = recording(&[]);
+        let view = m.view(t).meeting;
+        assert_eq!(view.empty_note.as_deref(), Some("No meetings offered"));
+        assert!(view.offers.is_empty());
+
+        let guessed = recording(&[Note::MeetingOffered {
+            offered: vec![],
+            guess: Some(MeetingLabel::from(&meeting_of("A", "Standup"))),
+        }]);
+        let view = guessed.view(t).meeting;
+        assert_eq!(view.empty_note.as_deref(), Some("No meetings offered"));
+        assert!(view.can_remove);
+    }
+
+    #[test]
+    fn the_section_is_empty_unless_a_session_is_recording() {
+        let t = Instant::now();
+        assert_eq!(MenuModel::new().view(t).meeting, MeetingView::default());
+
+        let mut m = recording(&[offered(&[("A", "Standup")], None)]);
+        m.note(&Note::Stopping, t);
+        assert_eq!(m.view(t).meeting, MeetingView::default());
+
+        let mut m = recording(&[offered(&[("A", "Standup")], None)]);
+        m.stop_requested();
+        assert_eq!(m.view(t).meeting, MeetingView::default());
+
+        let idle = running(&[Note::Watching], t);
+        assert_eq!(idle.view(t).meeting, MeetingView::default());
+    }
+
+    /// The calendar's name, the attendee count and the times are in an offer, and none of them
+    /// may reach the menu. `MeetingView` has no field for them, and its whole text is checked.
+    #[test]
+    fn attendees_and_invite_contents_never_reach_the_menu() {
+        let t = Instant::now();
+        let mut offer = offer_of("EVENT-1", "Planning");
+        offer.calendar = "CALENDAR-MARKER".to_owned();
+        offer.attendee_count = 4242;
+        let m = recording(&[Note::MeetingOffered {
+            offered: vec![offer.clone()],
+            guess: Some(MeetingLabel::from(&meeting_of("EVENT-1", "Planning"))),
+        }]);
+        let view = m.view(t);
+        let shown = format!("{:?}", view.meeting);
+        for secret in ["CALENDAR-MARKER", "4242", "attendee", "2026-08-15"] {
+            assert!(!shown.contains(secret), "{secret} leaked: {shown}");
+        }
+        assert!(shown.contains("Planning"));
+        // And not through the offer's own one-line form either.
+        assert!(offer.line().contains("CALENDAR-MARKER"));
+        assert_ne!(view.meeting.offers[0].title, offer.line());
+    }
+
+    #[test]
+    fn a_long_title_is_cut_with_a_mark() {
+        let t = Instant::now();
+        let long = "x".repeat(200);
+        let m = recording(&[offered(&[("A", long.as_str())], None)]);
+        let title = &m.view(t).meeting.offers[0].title;
+        assert_eq!(title.chars().count(), TITLE_CHARS);
+        assert!(title.ends_with('…'));
     }
 }

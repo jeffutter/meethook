@@ -240,6 +240,54 @@
           meethook-cpu = mkMeethook { mlx = false; };
           # Off macOS the `mlx` feature is a no-op, so the CPU package is the package.
           meethook = if isMacos then mkMeethook { mlx = true; } else meethook-cpu;
+
+          # macOS only: `meethook` wrapped as `Meethook.app`, so the menu bar app has its own
+          # identity for the microphone, calendar and screen-capture permission prompts instead
+          # of borrowing the terminal's. It copies the MLX `meethook` rather than rebuilding, so
+          # it inherits that package's unsandboxed Metal build. The executable is a copy, not a
+          # symlink: the signature and the permission identity belong to the file inside the
+          # bundle. Ad-hoc signed, which macOS identifies by the hash of this build, so grants
+          # may need repeating after an update until release signing lands (MH-51.11).
+          bundleId = "com.jeffutter.meethook";
+          infoPlist = pkgs.writeText "Meethook-Info.plist" ''
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+              <key>CFBundleIdentifier</key><string>${bundleId}</string>
+              <key>CFBundleName</key><string>Meethook</string>
+              <key>CFBundleDisplayName</key><string>Meethook</string>
+              <key>CFBundleExecutable</key><string>meethook</string>
+              <key>CFBundlePackageType</key><string>APPL</string>
+              <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+              <key>CFBundleShortVersionString</key><string>${version}</string>
+              <key>CFBundleVersion</key><string>${version}</string>
+              <key>LSMinimumSystemVersion</key><string>14.0</string>
+              <key>LSUIElement</key><true/>
+              <key>NSMicrophoneUsageDescription</key>
+              <string>Meethook records your microphone during meetings.</string>
+              <key>NSCalendarsUsageDescription</key>
+              <string>Meethook reads your calendar to name each recording after its meeting.</string>
+              <key>NSCalendarsFullAccessUsageDescription</key>
+              <string>Meethook reads your calendar to name each recording after its meeting.</string>
+              <key>NSAudioCaptureUsageDescription</key>
+              <string>Meethook records the other participants' audio during meetings.</string>
+            </dict>
+            </plist>
+          '';
+          meethook-app = pkgs.runCommand "Meethook.app"
+            # nixpkgs' sigtool signs a bare Mach-O but cannot seal a bundle (no --deep), so this
+            # uses Apple's /usr/bin/codesign, which a sandboxed build cannot reach: `__noChroot`,
+            # like the MLX package it wraps.
+            { __noChroot = true; }
+            ''
+              app="$out/Applications/Meethook.app"
+              mkdir -p "$app/Contents/MacOS"
+              cp ${meethook}/bin/meethook "$app/Contents/MacOS/meethook"
+              chmod u+w "$app/Contents/MacOS/meethook"
+              cp ${infoPlist} "$app/Contents/Info.plist"
+              /usr/bin/codesign --force --deep --sign - "$app"
+            '';
         in
         {
           devShell = pkgs.mkShell {
@@ -275,7 +323,9 @@
           };
 
           inherit meethook meethook-cpu;
-
+        } // nixpkgs.lib.optionalAttrs isMacos {
+          inherit meethook-app;
+        } // {
           formatter = pkgs.nixpkgs-fmt;
         };
 
@@ -286,6 +336,8 @@
       packages = nixpkgs.lib.genAttrs systems (system: {
         default = envs.${system}.meethook;
         inherit (envs.${system}) meethook meethook-cpu;
+      } // nixpkgs.lib.optionalAttrs (envs.${system} ? meethook-app) {
+        inherit (envs.${system}) meethook-app;
       });
       formatter = nixpkgs.lib.genAttrs systems (system: envs.${system}.formatter);
     };

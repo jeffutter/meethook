@@ -131,6 +131,12 @@ jobs:
         if: runner.os == 'macOS'
         run: bash .github/scripts/ensure-metal-toolchain.sh
       - run: nix build .#meethook --option log-lines 200
+      - name: Build and verify Meethook.app
+        if: runner.os == 'macOS'
+        run: |
+          nix build .#meethook-app --option log-lines 200
+          codesign --verify --deep --strict --verbose=2 result/Applications/Meethook.app
+          plutil -lint result/Applications/Meethook.app/Contents/Info.plist
       - run: nix flake check
 
   release:

@@ -5,6 +5,9 @@
 //! `record` and `transcribe` as "two binaries" meaning they share no process, no IPC, and no
 //! state -- only the on-disk session contract. Subcommands preserve that: everything below
 //! talks to [`meethook_session`] and to nothing else.
+//!
+//! With no arguments on macOS the binary starts the menu bar app, which is what launching
+//! `Meethook.app` from Finder does.
 
 mod clips;
 mod commands;
@@ -100,6 +103,9 @@ fn parse_bounded(value: &str, min: f64, max: f64, unit: &str) -> Result<f64, Str
     version,
     about = "Local meeting recorder and transcriber",
     long_about = None,
+    // Off macOS there is no default action, so a bare `meethook` prints the help like a
+    // required subcommand would.
+    arg_required_else_help = !cfg!(target_os = "macos"),
 )]
 struct Cli {
     /// meethook data directory holding sessions/, models/, and speakers.json
@@ -117,8 +123,10 @@ struct Cli {
     #[arg(long, global = true, value_name = "PATH", env = "MEETHOOK_TEMPLATE")]
     template: Option<PathBuf>,
 
+    /// With no subcommand, macOS starts the menu bar app (what launching `Meethook.app` runs);
+    /// elsewhere clap's help is printed.
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 /// The `ENVIRONMENT:` block that closes `meethook transcribe --help`.
@@ -570,13 +578,23 @@ pub struct EnrollArgs {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     // Before the data directory is resolved: printing a notice must not depend on $HOME.
-    if matches!(cli.command, Command::Licenses) {
+    if matches!(cli.command, Some(Command::Licenses)) {
         return commands::licenses();
     }
     let paths = Paths::new(resolve_root(cli.root)?);
     let template = cli.template.as_deref();
 
-    match cli.command {
+    // Finder and `open` launch the bundle's executable with no arguments: that is the menu bar.
+    #[cfg(target_os = "macos")]
+    let command = cli.command.unwrap_or(Command::Menubar);
+    #[cfg(not(target_os = "macos"))]
+    let Some(command) = cli.command else {
+        use clap::CommandFactory;
+        Cli::command().print_help()?;
+        std::process::exit(2);
+    };
+
+    match command {
         #[cfg(target_os = "macos")]
         Command::Record { plain } => record::record(&paths, plain),
         #[cfg(target_os = "macos")]
@@ -643,7 +661,11 @@ mod tests {
 
     /// The mixdown settings `meethook transcribe` would run with, given these arguments.
     fn transcribe_mixdown(args: &[&str]) -> mixdown::Settings {
-        match Cli::try_parse_from(args).expect("should parse").command {
+        match Cli::try_parse_from(args)
+            .expect("should parse")
+            .command
+            .expect("a subcommand")
+        {
             Command::Transcribe {
                 bitrate,
                 pan,
@@ -670,7 +692,11 @@ mod tests {
 
     /// The options `meethook enroll` would run with, given these arguments.
     fn enroll_args(args: &[&str]) -> EnrollArgs {
-        match Cli::try_parse_from(args).expect("should parse").command {
+        match Cli::try_parse_from(args)
+            .expect("should parse")
+            .command
+            .expect("a subcommand")
+        {
             Command::Enroll(args) => args,
             other => panic!("expected an enroll command, got {other:?}"),
         }
@@ -678,7 +704,11 @@ mod tests {
 
     #[test]
     fn transcribe_vocab_takes_a_profile_name() {
-        let vocab = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+        let vocab = |args: &[&str]| match Cli::try_parse_from(args)
+            .unwrap()
+            .command
+            .expect("a subcommand")
+        {
             Command::Transcribe { vocab, .. } => vocab,
             _ => unreachable!(),
         };
@@ -691,7 +721,11 @@ mod tests {
 
     #[test]
     fn transcribe_isolates_by_default_and_no_isolate_turns_it_off() {
-        let no_isolate = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+        let no_isolate = |args: &[&str]| match Cli::try_parse_from(args)
+            .unwrap()
+            .command
+            .expect("a subcommand")
+        {
             Command::Transcribe { no_isolate, .. } => no_isolate,
             other => panic!("expected a transcribe command, got {other:?}"),
         };
@@ -820,7 +854,11 @@ mod tests {
     /// What `meethook meeting` would do, given these arguments: the session, and the two flags
     /// that decide between showing, attaching and clearing.
     fn meeting_args(args: &[&str]) -> (String, Option<u32>, bool) {
-        match Cli::try_parse_from(args).expect("should parse").command {
+        match Cli::try_parse_from(args)
+            .expect("should parse")
+            .command
+            .expect("a subcommand")
+        {
             Command::Meeting {
                 session_id,
                 event,
@@ -891,7 +929,11 @@ mod tests {
     /// the whole parse result worth asserting.
     #[cfg(target_os = "macos")]
     fn record_args(args: &[&str]) -> bool {
-        match Cli::try_parse_from(args).expect("should parse").command {
+        match Cli::try_parse_from(args)
+            .expect("should parse")
+            .command
+            .expect("a subcommand")
+        {
             Command::Record { plain } => plain,
             other => panic!("expected a record command, got {other:?}"),
         }
@@ -925,9 +967,16 @@ mod tests {
     fn menubar_takes_only_the_global_options() {
         let parsed =
             Cli::try_parse_from(["meethook", "menubar", "--root", "/tmp/scratch"]).unwrap();
-        assert!(matches!(parsed.command, Command::Menubar));
+        assert!(matches!(parsed.command, Some(Command::Menubar)));
         assert_eq!(parsed.root, Some(PathBuf::from("/tmp/scratch")));
         assert!(Cli::try_parse_from(["meethook", "menubar", "extra"]).is_err());
+    }
+
+    /// Launching `Meethook.app` passes no arguments; `main` turns that `None` into the menu bar.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn no_arguments_parse_to_no_subcommand() {
+        assert!(Cli::try_parse_from(["meethook"]).unwrap().command.is_none());
     }
 
     /// Typing the least still means exactly what it meant before `--plain` existed. Every
