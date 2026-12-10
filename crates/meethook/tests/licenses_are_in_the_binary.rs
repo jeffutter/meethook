@@ -1,6 +1,6 @@
 //! `meethook licenses`, seen from outside the process.
 //!
-//! The release is one file, and the licenses of what it contains (ONNX Runtime, MLX, transcribe.cpp,
+//! The release is one file, and the licenses of what it contains (ONNX Runtime, RNNoise, transcribe.cpp,
 //! the Rust crates) require their notices to accompany it. So the notices are built into the
 //! binary, and this pins the three things that make that true: the command exists, it needs no
 //! data directory (it must work with `$HOME` unset, on a machine meethook never ran on), and it

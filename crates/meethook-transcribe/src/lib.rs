@@ -25,12 +25,6 @@ mod levels;
 mod loudness;
 mod merge;
 mod mic_isolation;
-#[cfg(mlx_engine)]
-mod mlx_isolator;
-#[cfg(mlx_engine)]
-mod mlx_kernels;
-#[cfg(mlx_engine)]
-mod mlx_metallib;
 mod models;
 mod nemotron_diarize;
 mod nemotron_turns;
@@ -50,7 +44,6 @@ mod speakers;
 mod timeline;
 mod trials;
 mod vad;
-mod voice_isolator;
 mod voice_vectors;
 
 use std::io::Write;
@@ -71,8 +64,7 @@ pub use identify::{
 pub use import::{BuiltSession, ImportedSource, MIC_SILENCE_S, SPLICE_GAP_S, build_session};
 pub use levels::{LevelSummary, RUN_BRIDGE_S, SILENCE_FLOOR};
 pub use mic_isolation::{
-    GateSpeechFinder, IsolatedMic, Isolation, IsolationReport, IsolationStage, SpeechFinder,
-    VoiceIsolation,
+    Denoise, GateSpeechFinder, Isolation, IsolationReport, IsolationStage, Rnnoise, SpeechFinder,
 };
 // The measurement only, not the module: `loudness` stays private because its constants and
 // block arithmetic are BS.1770's business rather than a caller's. The one number comes out so
@@ -80,10 +72,7 @@ pub use mic_isolation::{
 // `mixdown` gave it, instead of only the gain.
 pub use loudness::integrated_lufs;
 pub use merge::merge;
-pub use models::{
-    ASR_MODEL, EMBEDDING_MODEL, FIRERED_VAD_MODEL, NEMOTRON_DIARIZATION_MODEL,
-    VOICE_ISOLATOR_MLX_MODEL, VOICE_ISOLATOR_MODEL,
-};
+pub use models::{ASR_MODEL, EMBEDDING_MODEL, FIRERED_VAD_MODEL, NEMOTRON_DIARIZATION_MODEL};
 pub use nemotron_diarize::NemotronDiarizer;
 pub use nemotron_turns::{SlotTurn, slot_turns};
 pub use onnx::{Loaded, open_session};
@@ -98,7 +87,6 @@ pub use trials::{
     EqualError, Spread, Trial, TrialReport, ZeroFalseAccept, score_trials, wilson_interval,
 };
 pub use vad::{FireRedVad, SpeechRegion, VadTuning, regions_from};
-pub use voice_isolator::VoiceIsolator;
 pub use voice_vectors::{GroupDistance, cosine_distance, group_distance};
 
 use meethook_session::{
@@ -181,11 +169,6 @@ pub enum Error {
     /// refusal), as for the recognizer.
     #[error("Nemotron diarization failed: {0}")]
     Nemotron(String),
-
-    /// Loading or running the voice isolator, or an output that does not match its graph
-    /// contract (see [`crate::VOICE_ISOLATOR_MODEL`]).
-    #[error("voice isolation failed: {0}")]
-    VoiceIsolator(String),
 
     #[error("could not load the ONNX model at {path}: {source}")]
     Onnx {
@@ -306,19 +289,17 @@ pub fn transcribe_session(
     )
 }
 
-/// [`transcribe_session`] with an optional mic-isolation stage.
+/// [`transcribe_session`] with an optional mic-denoising stage.
 ///
-/// With [`Isolation::Ready`], the voice isolator runs over the speech regions of the AEC-cleaned mic track
-/// after the cleaned track is written and before recognition, and recognition hears the
-/// isolated track (same length and timeline). `meeting.opus` is mixed from the isolated speech
-/// with silence between regions ([`IsolatedMic`]) rather than from the recognition track:
-/// splicing isolated regions into a noisy track would make the background noise step on and
-/// off in the mix. `mic.cleaned.flac` stays pre-isolation. The speaker track, the
-/// echo canceller's reference, diarization's input and the speaker pass are never touched.
+/// With [`Isolation::Ready`], RNNoise runs over the speech regions of the AEC-cleaned mic track
+/// after the cleaned track is written and before recognition. Only `meeting.opus` hears the
+/// result: it is mixed from the denoised speech with silence between regions, so the recording
+/// has the voice and none of the noise. Recognition always hears the AEC-cleaned track
+/// unchanged, as do `mic.cleaned.flac`, the speaker track, the echo canceller's reference,
+/// diarization's input and the speaker pass.
 /// One progress line says what the stage did. With [`Isolation::Off`] this is exactly
-/// [`transcribe_session`]. With [`Isolation::Unavailable`] recognition hears the un-isolated
-/// track and a progress line says so. Either way the outcome is recorded in `cleaning.json`
-/// ([`IsolationOutcome`]), so a later rewrite can tell which audio the transcript came from.
+/// [`transcribe_session`]. Either way the outcome is recorded in `cleaning.json`
+/// ([`IsolationOutcome`]), so a later rewrite can tell whether the mix was denoised.
 pub fn transcribe_session_isolating(
     session: &DiscoveredSession,
     asr: &mut dyn SpeechToText,
@@ -342,9 +323,9 @@ pub fn transcribe_session_isolating(
     )?;
 
     let label = session.id.to_string();
-    let (mic_for_asr, gated_mic, isolation_outcome) = match isolation {
+    let (gated_mic, isolation_outcome) = match isolation {
         Isolation::Ready(stage) => {
-            let (tracks, report) = stage.run_reporting(&mic_track, &label, progress)?;
+            let (gated, report) = stage.run_reporting(&mic_track, &label, progress)?;
             let outcome = if report.regions == 0 {
                 IsolationOutcome::Skipped {
                     reason: IsolationSkip::NoSpeech,
@@ -356,30 +337,16 @@ pub fn transcribe_session_isolating(
                     total_s: report.total_s,
                 }
             };
-            (tracks.for_recognition, Some(tracks.for_mixdown), outcome)
+            (Some(gated), outcome)
         }
-        Isolation::Off => (mic_track, None, IsolationOutcome::DisabledByFlag),
-        Isolation::Unavailable(reason) => {
-            writeln!(
-                progress,
-                "{label}  mic isolation skipped: {reason}; using the un-isolated mic track"
-            )?;
-            (
-                mic_track,
-                None,
-                IsolationOutcome::Skipped {
-                    reason: IsolationSkip::ModelUnavailable {
-                        detail: reason.clone(),
-                    },
-                },
-            )
-        }
+        Isolation::Off => (None, IsolationOutcome::DisabledByFlag),
     };
     // Written before recognition, the slow part, so a run stopped during it still leaves a
-    // listenable recording. Without isolation the mix takes the same track recognition hears.
+    // listenable recording. Recognition always hears the AEC-cleaned track; only the mix takes
+    // the denoised one.
     write_mixdown(
         session,
-        gated_mic.as_deref().unwrap_or(&mic_for_asr),
+        gated_mic.as_deref().unwrap_or(&mic_track),
         &speaker_track,
         &metadata,
         mixdown_settings,
@@ -387,7 +354,7 @@ pub fn transcribe_session_isolating(
     CleaningRecord::new(session.id.clone(), cleaning)
         .with_isolation(isolation_outcome)
         .write(&session.paths)?;
-    let mic_segments = asr.transcribe(&mic_for_asr)?;
+    let mic_segments = asr.transcribe(&mic_track)?;
 
     // Diarize before recognising the speaker track, so a diarization failure costs a
     // recognition pass over the meeting that would have been thrown away anyway.
@@ -1177,13 +1144,14 @@ mod tests {
         )
     }
 
-    /// An isolator that visibly changes what it is given, so "recognition heard the isolated
-    /// track" is assertable, and a finder that reports one region over the first 0.2 s.
+    /// A denoiser that visibly changes what it is given, so "the mix is denoised and
+    /// recognition is not" is assertable, and a finder that reports one region over the first
+    /// 0.2 s.
     fn offset_stage() -> IsolationStage {
         struct Offset;
-        impl VoiceIsolation for Offset {
-            fn isolate(&mut self, audio: &[f32]) -> Result<Vec<f32>> {
-                Ok(audio.iter().map(|s| s + 0.1).collect())
+        impl Denoise for Offset {
+            fn denoise(&mut self, audio: &[f32]) -> Vec<f32> {
+                audio.iter().map(|s| s + 0.1).collect()
             }
         }
         struct OneRegion;
@@ -1196,7 +1164,7 @@ mod tests {
             }
         }
         IsolationStage {
-            isolator: Box::new(Offset),
+            denoiser: Box::new(Offset),
             finder: Box::new(OneRegion),
         }
     }
@@ -1215,7 +1183,7 @@ mod tests {
     }
 
     #[test]
-    fn isolation_changes_what_the_mic_pass_hears_and_the_mix_and_nothing_else() {
+    fn isolation_changes_the_mix_and_nothing_else() {
         let root = tempfile::tempdir().unwrap();
         let paths = Paths::new(root.path());
         let session = make_session(&paths, "20260809-052600", 1_000_000);
@@ -1247,7 +1215,7 @@ mod tests {
         // `meeting.opus`, which is mixed from the isolated speech (asserted below).
         let off_opus = off_files.remove("meeting.opus").unwrap();
         let on_opus = on_files.remove("meeting.opus").unwrap();
-        assert_ne!(off_opus, on_opus, "the mix must come from the isolated mic");
+        assert_ne!(off_opus, on_opus, "the mix must come from the denoised mic");
         off_files.remove("cleaning.json");
         on_files.remove("cleaning.json");
 
@@ -1260,16 +1228,10 @@ mod tests {
         assert_eq!(on_asr[1], speaker, "the speaker pass hears the plain track");
         assert_eq!(off_asr[1], speaker);
 
-        // AC 1/2: the mic pass heard the isolated track, on the cleaned track's timeline.
+        // The mic pass hears the AEC-cleaned track whether or not the stage ran.
         let cleaned = audio::read_track_16k_mono(&session.paths.mic_cleaned_flac()).unwrap();
         assert_eq!(off_asr[0], cleaned);
-        assert_eq!(on_asr[0].len(), cleaned.len());
-        assert_ne!(on_asr[0], cleaned);
-        let tail = cleaned.len() - 1;
-        assert_eq!(
-            on_asr[0][tail], cleaned[tail],
-            "outside the region is untouched"
-        );
+        assert_eq!(on_asr[0], cleaned);
 
         // AC 8: one extra line, only when the stage ran.
         let off_text = String::from_utf8(off_progress).unwrap();
@@ -2458,7 +2420,7 @@ mod tests {
         assert_eq!(
             heard,
             cleaned(),
-            "off: the mic pass hears the un-isolated track"
+            "off: the mic pass hears the cleaned track"
         );
 
         let (progress, heard) = transcribe_under(&session, &mut Isolation::Ready(offset_stage()));
@@ -2470,33 +2432,12 @@ mod tests {
             "{:?}",
             isolation_recorded(&session)
         );
-        assert_ne!(heard, cleaned());
-        assert!(progress.contains("mic isolation: 1 regions"), "{progress}");
-
-        let (progress, heard) = transcribe_under(
-            &session,
-            &mut Isolation::Unavailable("model download failed".into()),
-        );
-        assert_eq!(
-            isolation_recorded(&session),
-            Some(IsolationOutcome::Skipped {
-                reason: IsolationSkip::ModelUnavailable {
-                    detail: "model download failed".into()
-                }
-            })
-        );
         assert_eq!(
             heard,
             cleaned(),
-            "unavailable: falls back to the plain track"
+            "on: recognition still hears the cleaned track"
         );
-        assert!(
-            progress.contains(
-                "20260809-052600  mic isolation skipped: model download failed; using the \
-                 un-isolated mic track"
-            ),
-            "{progress}"
-        );
+        assert!(progress.contains("mic isolation: 1 regions"), "{progress}");
     }
 
     /// Runs a batch whose engines carry `Isolation::Off` or a ready stage, as the CLI would for

@@ -17,7 +17,7 @@
 use std::io::Write;
 
 use meethook_models::{ModelSpec, ensure_model};
-use meethook_transcribe::{EMBEDDING_MODEL, NEMOTRON_DIARIZATION_MODEL, VOICE_ISOLATOR_MODEL};
+use meethook_transcribe::{EMBEDDING_MODEL, NEMOTRON_DIARIZATION_MODEL};
 
 fn main() {
     let root = match std::env::var_os("MEETHOOK_ROOT") {
@@ -28,11 +28,7 @@ fn main() {
     };
     let models_dir = root.join("models");
 
-    for spec in [
-        &EMBEDDING_MODEL,
-        &VOICE_ISOLATOR_MODEL,
-        &NEMOTRON_DIARIZATION_MODEL,
-    ] {
+    for spec in [&EMBEDDING_MODEL, &NEMOTRON_DIARIZATION_MODEL] {
         install(&models_dir, spec);
     }
 }

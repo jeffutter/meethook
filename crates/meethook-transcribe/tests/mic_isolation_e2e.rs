@@ -1,15 +1,11 @@
-//! Mic isolation, end to end, with the real voice isolator and the real speech detector and
-//! no listening step.
+//! Mic denoising, end to end, with the real RNNoise and the real speech detector and no
+//! listening step.
 //!
-//! The earlier Python trial of the isolator removed about 0.006% of the energy on already-clean
-//! tracks, so a stage that silently skipped the model would look fine to a casual check. Every
-//! test here therefore feeds the isolator a track with broadband noise added on top of the
-//! Apache-2.0 sample `sample_14.wav` (from `inworld-ai/voice-isolator`) and asserts that the
-//! noise is measurably *gone* from what recognition receives.
-//!
-//! All tests are `#[ignore]`: they load the 260 MB isolator (downloaded on first use into
-//! `$MEETHOOK_ROOT/models`, default `~/meethook/models`) and each isolation run takes about a
-//! minute on the CPU. Run them with
+//! Every test feeds the stage a track with broadband noise added on top of the Apache-2.0
+//! sample `sample_14.wav` (from `inworld-ai/voice-isolator`). RNNoise needs no model file, so
+//! `rnnoise_lowers_the_noise_floor` runs by default. The tests that run the whole stage load
+//! the speech detector (downloaded on first use into `$MEETHOOK_ROOT/models`, default
+//! `~/meethook/models`) and are `#[ignore]`d. Run them with
 //!
 //! ```text
 //! cargo test --release -p meethook-transcribe --test mic_isolation_e2e -- --ignored --nocapture
@@ -26,8 +22,8 @@ use meethook_session::{
     SessionId, SessionMetadata, TrackSync,
 };
 use meethook_transcribe::{
-    AsrSegment, Diarization, Diarize, FIRERED_VAD_MODEL, FireRedVad, GateSpeechFinder, Isolation,
-    IsolationStage, SpeechToText, TARGET_RATE, VoiceIsolator, mixdown, read_track_16k_mono,
+    AsrSegment, Denoise, Diarization, Diarize, FIRERED_VAD_MODEL, FireRedVad, GateSpeechFinder,
+    Isolation, IsolationStage, Rnnoise, SpeechToText, mixdown, read_track_16k_mono,
     transcribe_session_isolating,
 };
 
@@ -163,12 +159,10 @@ fn make_session(root: &Path) -> DiscoveredSession {
 
 fn real_stage() -> IsolationStage {
     let models = models_dir();
-    ensure_model(&models, VoiceIsolator::required_model(), &mut |_, _| {})
-        .expect("the voice isolator must download");
     let vad = ensure_model(&models, &FIRERED_VAD_MODEL, &mut |_, _| {})
         .expect("the VAD model must download");
     IsolationStage {
-        isolator: Box::new(VoiceIsolator::open(&models).expect("the isolator must load")),
+        denoiser: Box::new(Rnnoise),
         finder: Box::new(GateSpeechFinder(FireRedVad::load(&vad).unwrap())),
     }
 }
@@ -200,28 +194,13 @@ fn run(isolation: &mut Isolation) -> (Vec<f32>, Vec<f32>, IsolationOutcome) {
     (mic_heard, cleaned, outcome)
 }
 
-/// The noise floor of `audio` inside `regions`, in dB: the mean square over the quietest 20%
-/// of the 20 ms frames that lie wholly inside a region. The quietest frames are the gaps
-/// between words, which is where added broadband noise is the only thing left to hear; speech
-/// frames would measure the speech instead.
-fn noise_floor_db(audio: &[f32], regions: &[meethook_transcribe::SpeechRegion]) -> f64 {
-    let frame = (TARGET_RATE as usize) * 20 / 1000;
-    let mut energies: Vec<f64> = Vec::new();
-    for region in regions {
-        let start = (region.start_s * f64::from(TARGET_RATE)).ceil() as usize;
-        let end = ((region.end_s * f64::from(TARGET_RATE)).floor() as usize).min(audio.len());
-        let mut at = start;
-        while at + frame <= end {
-            let e = audio[at..at + frame]
-                .iter()
-                .map(|&s| f64::from(s).powi(2))
-                .sum::<f64>()
-                / frame as f64;
-            energies.push(e);
-            at += frame;
-        }
-    }
-    assert!(!energies.is_empty(), "no complete frame inside any region");
+/// Mean square of the quietest 20% of 20 ms frames of `audio` at `rate`, in dB.
+fn quiet_floor_db(audio: &[f32], rate: u32) -> f64 {
+    let frame = rate as usize * 20 / 1000;
+    let mut energies: Vec<f64> = audio
+        .chunks_exact(frame)
+        .map(|c| c.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / frame as f64)
+        .collect();
     energies.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let quiet = &energies[..(energies.len() / 5).max(1)];
     10.0 * (quiet.iter().sum::<f64>() / quiet.len() as f64)
@@ -229,54 +208,52 @@ fn noise_floor_db(audio: &[f32], regions: &[meethook_transcribe::SpeechRegion]) 
         .log10()
 }
 
-fn speech_regions_of(audio: &[f32]) -> Vec<meethook_transcribe::SpeechRegion> {
-    real_stage().finder.speech_regions(audio).unwrap()
-}
-
 #[test]
-#[ignore = "downloads the 260 MB voice isolator; about a minute per isolation run"]
-fn isolation_lowers_the_noise_floor_and_the_flag_turns_it_off() {
-    // On: the model ran, and recognition heard a quieter noise floor than the cleaned track
-    // holds.
-    let (heard, cleaned, outcome) = run(&mut Isolation::Ready(real_stage()));
-    assert!(
-        matches!(outcome, IsolationOutcome::Ran { regions, .. } if regions > 0),
-        "isolation was recorded as {outcome:?}"
-    );
-    assert_eq!(heard.len(), cleaned.len(), "same length and timeline");
-    assert_ne!(heard, cleaned, "recognition heard the un-isolated track");
-
-    let regions = speech_regions_of(&cleaned);
-    assert!(!regions.is_empty(), "the detector found no speech");
-    let before = noise_floor_db(&cleaned, &regions);
-    let after = noise_floor_db(&heard, &regions);
-    eprintln!(
-        "noise floor inside speech regions: cleaned {before:.1} dB, heard {after:.1} dB, \
-         reduction {:.1} dB over {} regions",
-        before - after,
-        regions.len()
-    );
+fn rnnoise_lowers_the_noise_floor() {
+    let speech = sample_48k();
+    let noisy: Vec<f32> = speech
+        .iter()
+        .zip(noise(speech.len(), NOISE_RMS))
+        .map(|(s, n)| s + n)
+        .collect();
+    let denoised = Rnnoise.denoise(&noisy);
+    assert_eq!(denoised.len(), noisy.len());
+    let before = quiet_floor_db(&noisy, RATE_48K);
+    let after = quiet_floor_db(&denoised, RATE_48K);
+    eprintln!("noise floor: {before:.1} dB -> {after:.1} dB");
     assert!(
         after <= before - REQUIRED_REDUCTION_DB,
         "noise floor fell only {:.1} dB ({before:.1} -> {after:.1})",
         before - after
     );
+}
 
-    // Off: recognition heard exactly the cleaned track, and the record says disabled.
+#[test]
+#[ignore = "downloads the speech detector"]
+fn recognition_hears_the_cleaned_track_unchanged_and_the_flag_turns_the_stage_off() {
+    // On: the stage ran, and recognition still heard the AEC-cleaned track untouched; only
+    // meeting.opus is denoised.
+    let (heard, cleaned, outcome) = run(&mut Isolation::Ready(real_stage()));
+    assert!(
+        matches!(outcome, IsolationOutcome::Ran { regions, .. } if regions > 0),
+        "isolation was recorded as {outcome:?}"
+    );
+    assert_eq!(
+        heard, cleaned,
+        "recognition must hear mic.cleaned.flac unchanged"
+    );
+
+    // Off: same audio, and the record says disabled.
     let (heard_off, cleaned_off, outcome_off) = run(&mut Isolation::Off);
     assert_eq!(outcome_off, IsolationOutcome::DisabledByFlag);
-    assert_eq!(
-        heard_off, cleaned_off,
-        "with --no-isolate recognition must hear mic.cleaned.flac unchanged"
-    );
-    // The cleaned track itself does not depend on the flag.
+    assert_eq!(heard_off, cleaned_off);
     assert_eq!(cleaned_off, cleaned);
 }
 
 #[test]
-#[ignore = "downloads the 260 MB voice isolator; about a minute per isolation run"]
-fn two_isolation_runs_over_the_same_input_are_identical() {
+#[ignore = "downloads the speech detector"]
+fn two_runs_over_the_same_input_are_identical() {
     let (first, ..) = run(&mut Isolation::Ready(real_stage()));
     let (second, ..) = run(&mut Isolation::Ready(real_stage()));
-    assert_eq!(first, second, "isolation is not deterministic");
+    assert_eq!(first, second);
 }

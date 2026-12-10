@@ -154,8 +154,8 @@ ENVIRONMENT:
                 sandbox, CI, an SSH session with no window server, or a VM
                 without GPU passthrough hiding the GPU this machine has. Any
                 non-empty value counts, 0 included; an empty one is the same
-                as leaving it unset. Speaker embedding and voice isolation
-                stay on ONNX Runtime and keep whatever CoreML decided. Off
+                as leaving it unset. Speaker embedding stays on
+                ONNX Runtime and keep whatever CoreML decided. Off
                 macOS the CPU is already the only path, so setting it changes
                 nothing there."
     )
@@ -292,10 +292,11 @@ enum Command {
         #[arg(long)]
         force: bool,
 
-        /// Do not isolate the voice on the mic track before transcription
+        /// Do not denoise the mic track in the recording
         ///
-        /// Isolation is on by default: a voice-isolator model (a one-time download, 152 MiB on macOS and 260 MB elsewhere)
-        /// cleans the speech regions of the mic track before recognition. The choice is
+        /// Denoising is on by default: RNNoise cleans the speech regions of the mic side of
+        /// meeting.opus and silences the rest. Recognition always hears the echo-cancelled
+        /// track, denoised or not. The choice is
         /// recorded in the session's cleaning.json, and `enroll` leaves it alone. Re-running
         /// without --force on a session transcribed under the other setting skips it and says
         /// so; use --force to redo it with this run's setting.
@@ -419,7 +420,7 @@ enum Command {
 
     /// Print the third-party license notices
     ///
-    /// meethook includes open-source code -- ONNX Runtime, MLX, transcribe.cpp and the Rust crates
+    /// meethook includes open-source code -- ONNX Runtime, RNNoise, transcribe.cpp and the Rust crates
     /// it is built from -- whose licenses require their notices to travel with the binary. This
     /// prints them, from a copy built in, so a release that is a single file still carries them.
     /// The same text is THIRD_PARTY_LICENSES.md in the repository. Needs no data directory and

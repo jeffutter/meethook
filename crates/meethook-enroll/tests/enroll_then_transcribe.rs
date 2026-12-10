@@ -27,8 +27,8 @@ use meethook_session::{
     TrackSync, Transcript, TranscriptTemplate,
 };
 use meethook_transcribe::{
-    AsrSegment, BatchReport, Diarization, Diarize, Engines, Isolation, IsolationStage, Result,
-    SpeakerTurn, SpeechFinder, SpeechRegion, SpeechToText, TARGET_RATE, VoiceIsolation, run_batch,
+    AsrSegment, BatchReport, Denoise, Diarization, Diarize, Engines, Isolation, IsolationStage,
+    Result, SpeakerTurn, SpeechFinder, SpeechRegion, SpeechToText, TARGET_RATE, run_batch,
 };
 
 /// Apple Silicon's timebase, matching the recorder's.
@@ -143,11 +143,11 @@ fn transcribe_speaking(
 }
 
 /// Passes the audio through unchanged; the stage's presence is what is recorded, not its effect.
-struct PassThroughIsolator;
+struct PassThroughDenoiser;
 
-impl VoiceIsolation for PassThroughIsolator {
-    fn isolate(&mut self, audio_48k: &[f32]) -> Result<Vec<f32>> {
-        Ok(audio_48k.to_vec())
+impl Denoise for PassThroughDenoiser {
+    fn denoise(&mut self, audio_48k: &[f32]) -> Vec<f32> {
+        audio_48k.to_vec()
     }
 }
 
@@ -180,7 +180,7 @@ fn transcribe_isolating(
             }),
             isolation: if isolate {
                 Isolation::Ready(IsolationStage {
-                    isolator: Box::new(PassThroughIsolator),
+                    denoiser: Box::new(PassThroughDenoiser),
                     finder: Box::new(OneRegion),
                 })
             } else {

@@ -80,7 +80,8 @@ pub enum Cleaning {
 pub enum IsolationSkip {
     /// The speech finder found no speech, so there was nothing to isolate.
     NoSpeech,
-    /// The model could not be fetched or loaded; recognition heard the un-isolated mic track.
+    /// Written by earlier versions when the isolator model could not be fetched or loaded.
+    /// Kept so those records still read; nothing writes it now.
     ModelUnavailable { detail: String },
 }
 
@@ -89,7 +90,7 @@ pub enum IsolationSkip {
 /// tell which audio the recorded transcript came from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum IsolationOutcome {
-    /// The isolator ran over the speech regions of the mic track.
+    /// RNNoise ran over the speech regions of the mic track, for the mix.
     Ran {
         regions: usize,
         isolated_s: f64,

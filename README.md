@@ -55,7 +55,7 @@ tags it `v1.2.3-nix`; the source is otherwise identical. `main` keeps an empty h
 
 `meethook-app-unsigned` builds the app locally with an ad-hoc signature. macOS identifies that by
 the hash of the build, so the permissions must be granted again after every update. It builds
-unsandboxed, because of the Metal Toolchain.
+unsandboxed, because it needs Apple's `codesign`.
 
 ### Release binaries
 
@@ -324,27 +324,15 @@ discovered session that doesn't already have a transcript is considered.
 | `--json-progress` | off | Print progress as JSON lines on stdout for a parent program (events: `session_started`, `phase` at most every 5 s, `session_finished`, `session_failed`, `session_skipped`, `download`, `run_finished`, `run_failed`). The process exits when stdin reaches end of file, so the parent must hold stdin open as a pipe; `/dev/null` ends the run at once |
 | `--vocab <NAME>` | none | Apply the `[profile.<NAME>]` word list from `vocabulary.toml` on top of `[global]`; overrides `match_title` matching; see below |
 
-**Mic isolation.** By default, before the recognizer hears your microphone, a voice-isolator model
-removes background noise from the speech regions of the (echo-cancelled) mic track. Only the mic
-track is affected: `mic.cleaned.flac` and the speaker track are never changed, and the speaker
-track is never isolated. `meeting.opus` takes its mic side from the isolated speech, with silence
-between speech regions. The weights are downloaded once on first use (only when
-there is something to transcribe) into `models/`: 152 MiB on macOS, where the isolator runs on the
-GPU through MLX, or 260 MB where it runs on the CPU (Linux, or a macOS binary built without the
-`mlx` feature, such as `nix build .#meethook-cpu`). `--no-isolate` avoids the download. If the model cannot be
-fetched or loaded, `transcribe` says so and uses the plain mic track; if the GPU refuses part of
-the work, that stretch is left as it was and the progress line says how many batches failed. What
-each run did is recorded in the session's `cleaning.json`.
+**Mic isolation.** By default, `transcribe` removes background noise from the speech regions of the
+(echo-cancelled) mic track with RNNoise (the pure-Rust `nnnoiseless` crate; no model download).
+The denoised audio is only for listening back: `meeting.opus` takes its mic side from the denoised
+speech, with silence between speech regions. Speech recognition hears the echo-cancelled
+`mic.cleaned.flac` unchanged, and the speaker track is never touched. `--no-isolate` skips the
+stage. What each run did is recorded in the session's `cleaning.json`.
 
-Cost, measured on an Apple M1 Pro (32 GB) with the real speech detector through the whole stage
-(`cargo run --release --example isolate-voice mic.cleaned.wav --stage --track --minutes 30`, on the
-first 30 minutes of a real recording, 117 speech regions, 433 s of audio sent through the
-isolator): **106 s on the GPU (17x realtime, 2.3 GB peak) against 1,191 s on the CPU (1.5x
-realtime, 12.3 GB peak)**, so about 11x. Only speech regions are isolated, so the cost follows
-how much you talk, not how long the meeting is; a track that is all speech from start to finish is
-the worst case, at about 4x realtime on the GPU and 0.33x on the CPU. How the GPU engine was
-ported and how to build it: [`MLX.md`](MLX.md). Pass `--no-isolate` if you would rather not pay
-it.
+Cost: about 325x realtime on a single core, and only speech regions are processed, so it is
+negligible next to recognition.
 
 **Vocabulary.** Not applied at present. The speech model (Cohere Transcribe 2.0 Nano) has no
 vocabulary or prompt option, so `vocabulary.toml` and `--vocab` still parse and are validated, and
@@ -586,6 +574,6 @@ permissions once more.
 
 ## License
 
-[MIT](./LICENSE). The third-party code it includes (ONNX Runtime, MLX, transcribe.cpp and the Rust
+[MIT](./LICENSE). The third-party code it includes (ONNX Runtime, RNNoise, transcribe.cpp and the Rust
 crates) is under its own licenses: `meethook licenses` prints the notices from the binary, and the
 same text is [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md), attached to each release too.

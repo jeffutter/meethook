@@ -47,6 +47,7 @@ transcribe-cpp = { workspace = true }
 # AEC3 for the echo-cancellation pre-pass. A normal dependency, not a dev one: the pre-pass
 # is on the real transcribe path, not just in tests.
 sonora = { workspace = true }
+nnnoiseless = { version = "0.5", default-features = false }
 
 # Apple-side accelerators, present only where the OS provides them. These are target-gated
 # rather than feature-gated because there is no meaningful "off" build of them on macOS --
@@ -57,32 +58,13 @@ sonora = { workspace = true }
 # linked ONNX Runtime: `download-binaries` fetches pyke's hash-pinned prebuilt (with CoreML) when
 # pkg-config finds no libonnxruntime, which is the case in the dev shell on macOS and anywhere
 # without one installed. The result links only system libraries, so the macOS release is a single
-# file (MLX.md). The sandboxed `nix build` has onnxruntime on its pkg-config path, so the probe
+# file. The sandboxed `nix build` has onnxruntime on its pkg-config path, so the probe
 # wins there and nothing is downloaded. macOS only: Linux keeps the pkg-config path alone, and
 # never compiles the TLS stack the download needs (`tls-native` is Security.framework here).
 ort = { workspace = true, features = ["coreml", "download-binaries", "tls-native"] }
 # `metal` (not `coreml`): Metal alone is fast enough for batch, non-real-time use, and Core ML
 # would need a one-time Python/coremltools conversion step this project exists to avoid.
 transcribe-cpp = { workspace = true, features = ["metal"] }
-# The voice isolator on the GPU through MLX. Optional only so that the flake's sandbox-safe
-# `meethook-cpu` package can turn it off (`--no-default-features`); see the workspace entry and MLX.md.
-mlx-rs = { workspace = true, optional = true }
-# The compiled shaders are embedded zstd-compressed and unpacked on first use, so the release is
-# one file; `mlx-sys` is here for `DEP_MLX_INCLUDE` (see build.rs and MLX.md).
-mlx-sys = { workspace = true, optional = true }
-zstd = { workspace = true, optional = true }
-
-# Host-gated, like the build script it serves: only a macOS host ever builds the MLX engine.
-[target.'cfg(target_os = "macos")'.build-dependencies]
-zstd = { workspace = true, optional = true }
-
-[features]
-# The voice isolator on Apple's GPU through MLX: about 11x the ONNX CPU path through the whole
-# mic stage on an M1 Pro (see the `voice_isolator` module docs). On by default, and a no-op off macOS, where the isolator
-# runs on the ONNX Runtime CPU provider. `--no-default-features` selects the ONNX engine on
-# macOS too, for builds that cannot compile Metal shaders.
-default = ["mlx"]
-mlx = ["dep:mlx-rs", "dep:mlx-sys", "dep:zstd"]
 
 [dev-dependencies]
 # The `speaker-trials` example's `--embeddings` cache, and nothing else. The examples here

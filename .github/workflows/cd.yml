@@ -75,7 +75,7 @@ jobs:
             if [ "${{ matrix.job.os-name }}" = macos ]; then
               # The release must be one file that runs on any Mac. ONNX Runtime is linked
               # statically (the dev shell has none to find, so ort-sys downloads its static
-              # build; see MLX.md), and the MLX shaders are embedded. What is left is libiconv:
+              # build). What is left is libiconv:
               # nix's Apple SDK has none, so its compiler wrapper links nix's copy, by absolute
               # /nix/store path. macOS ships the same library at /usr/lib/libiconv.2.dylib, so
               # point the binary there, re-sign (editing invalidates the signature, and arm64
@@ -148,8 +148,6 @@ jobs:
         with:
           name: jeffutter
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
-      # On macOS `.#meethook` is the MLX package, which builds unsandboxed against the host's
-      # Metal Toolchain (flake.nix, `__noChroot`); the runner image does not ship it.
       - name: Install the Metal Toolchain
         if: runner.os == 'macOS'
         run: bash .github/scripts/ensure-metal-toolchain.sh

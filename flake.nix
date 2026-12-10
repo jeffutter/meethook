@@ -56,11 +56,8 @@
           # neither can silently drift out of step with the other.
 
           commonEnv = {
-            # bindgen (now only `mlx-sys`'s, on macOS) invokes libclang directly, outside the cc
-            # wrapper that would otherwise supply the SDK, so the system headers have to be
-            # pointed at by hand. The CMake policy minimum override whisper.cpp needed is gone:
-            # transcribe.cpp and MLX both configure without it (`nix build .#meethook-cpu` and
-            # `.#meethook` checked).
+            # bindgen invokes libclang directly, outside the cc wrapper that would otherwise
+            # supply the SDK, so the system headers have to be pointed at by hand.
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
           }
           # nix develop does not set LD_LIBRARY_PATH, and off macOS the ELF binaries need it
@@ -93,8 +90,7 @@
             # wrappers can't find the real C library declarations they're supposed to
             # layer on top of. Confirmed by replaying bindgen's exact clang_args
             # through `clang -fsyntax-only` against a C++ wrapper header (at the time
-            # webrtc-audio-processing-sys's, since removed; mlx-sys's bindgen run
-            # takes the same path): the bare package root reproduces the failure
+            # webrtc-audio-processing-sys's, since removed): the bare package root reproduces the failure
             # reliably, and the corrected, SDKROOT-matching path fixes it reliably.
             BINDGEN_EXTRA_CLANG_ARGS = "-isysroot ${pkgs.apple-sdk_26}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk";
           };
@@ -112,7 +108,7 @@
           # pkg-config first and only downloads its prebuilt, statically linked ONNX Runtime when
           # the probe finds nothing, and a static runtime is what lets the macOS release be one
           # file with no /nix/store libraries in it (the release tarballs are built in this shell;
-          # see MLX.md). The sandboxed `nix build` below keeps onnxruntime: it has no network, so
+          # see the `ort` entry in Cargo.toml). The sandboxed `nix build` below keeps onnxruntime: it has no network, so
           # it needs the probe to succeed. Linux keeps it in both: its CI and tests link the nix
           # library dynamically, which is unchanged.
           devShellBuildInputs =
@@ -130,11 +126,6 @@
 
           craneLib = crane.mkLib pkgs;
 
-          # macOS only: an `xcrun` that finds the host Xcode's Metal compiler, for the `mlx-sys`
-          # build. Used by the dev shell and the unsandboxed MLX package below, which can reach
-          # the host Xcode. See nix/xcrun-metal-shim.sh.
-          xcrunMetalShim = pkgs.writeScriptBin "xcrun" (builtins.readFile ./nix/xcrun-metal-shim.sh);
-
           # Single source of truth for the package version -- read from the root workspace's
           # [workspace.package] table, which every crate here inherits via
           # `version.workspace = true` (see Cargo.toml), so the flake never drifts out of sync
@@ -150,95 +141,37 @@
           # it exactly as a local `cargo build --workspace` already does.
           src = nixpkgs.lib.cleanSourceWith { src = craneLib.path ./.; };
 
-          # `mlx` is meethook-transcribe's `mlx` feature, the voice isolator's GPU engine, about
-          # 15x the ONNX CPU engine. It compiles Metal shaders with the host Xcode's Metal
-          # Toolchain, which a sandboxed build cannot reach, so the MLX package sets `__noChroot`:
-          # it builds where nix's `sandbox` is `false` (the macOS default) or `relaxed`, and
-          # Nix refuses it where `sandbox = true`. `mlx-sys` also calls /usr/bin/cc directly.
-          # The CPU package (`--no-default-features`) is pure and builds anywhere.
-          # The sources mlx-sys's CMake would download at configure time (FetchContent), keyed by
-          # FetchContent name and pinned so the MLX build needs no network. They must match the
-          # revs mlx-sys's mlx-c and MLX's CMakeLists name; see MLX.md for how to update them.
-          mlxSources = builtins.mapAttrs
-            (name: source:
-              if source ? github then
-                let ownerRepo = nixpkgs.lib.splitString "/" source.github; in
-                pkgs.fetchFromGitHub {
-                  owner = builtins.elemAt ownerRepo 0;
-                  repo = builtins.elemAt ownerRepo 1;
-                  inherit (source) rev hash;
-                }
-              else pkgs.fetchzip { inherit (source) url hash; })
-            (builtins.fromJSON (builtins.readFile ./nix/mlx-sources.json));
-          # The `cmake` crate passes CMAKE_TOOLCHAIN_FILE from the environment through to CMake,
-          # the only hook it offers for extra cache variables.
-          mlxFetchContentToolchain = pkgs.writeText "mlx-fetchcontent.cmake" (
-            nixpkgs.lib.concatStrings (nixpkgs.lib.mapAttrsToList
-              (name: source: ''
-                set(FETCHCONTENT_SOURCE_DIR_${name} "${source}" CACHE PATH "" FORCE)
-              '')
-              mlxSources)
+          # One package, built in the sandbox on every platform: nothing here needs the host's
+          # Xcode.
+          commonArgs = {
+            inherit src;
+            buildInputs = commonBuildInputs;
+            nativeBuildInputs = commonNativeBuildInputs;
+            cargoExtraArgs = "--locked";
+          }
+          // commonEnv;
+
+          # version is deliberately NOT the release version here: buildDepsOnly's output only
+          # depends on Cargo.lock, but Nix hashes a derivation's name (pname-version) into its
+          # store path, so tying this to the release version would invalidate the deps cache
+          # on every release even when no dependency actually changed.
+          cargoArtifacts = craneLib.buildDepsOnly (
+            commonArgs // { pname = "meethook-workspace"; version = "deps"; }
           );
 
-          # MLX's CMake runs `zsh -c` to read the Metal version. nixpkgs' zsh sources the host's
-          # /etc/zshenv, which on nix-darwin resets PATH and drops the xcrun shim; the command is
-          # plain POSIX shell, so bash runs it.
-          mlxZsh = pkgs.writeShellScriptBin "zsh" ''exec ${pkgs.bash}/bin/bash "$@"'';
-
-          mkMeethook = { mlx }:
-            let
-              features = if mlx then "" else " --no-default-features";
-              commonArgs = {
-                inherit src;
-                buildInputs = commonBuildInputs;
-                nativeBuildInputs = commonNativeBuildInputs;
-                cargoExtraArgs = "--locked${features}";
-              }
-              // commonEnv
-              // nixpkgs.lib.optionalAttrs mlx {
-                __noChroot = true;
-                CMAKE_TOOLCHAIN_FILE = mlxFetchContentToolchain;
-                nativeBuildInputs = commonNativeBuildInputs ++ [ mlxZsh ];
-                # Ahead of nix's xcrun stub, so `mlx-sys` can compile Metal; see the definition.
-                # mlx-sys writes a metallib copy under $HOME unless told otherwise; HOME is read-only.
-                # MLX's CMake also runs the host's sw_vers to read the macOS version.
-                preBuild = ''
-                  mkdir -p "$TMPDIR/host-bin"
-                  ln -sf /usr/bin/sw_vers "$TMPDIR/host-bin/sw_vers"
-                  export PATH="${xcrunMetalShim}/bin:$PATH:$TMPDIR/host-bin"
-                  export MLX_RS_METAL_PATH="$TMPDIR/mlx-metallib"
-                '';
-              };
-
-              # version is deliberately NOT the release version here: buildDepsOnly's output only
-              # depends on Cargo.lock, but Nix hashes a derivation's name (pname-version) into its
-              # store path, so tying this to the release version would invalidate the deps cache
-              # on every release even when no dependency actually changed.
-              # The MLX package builds in one derivation: unsandboxed builds run in a random
-              # directory, and mlx-sys's CMake output does not survive the move to a second one.
-              cargoArtifacts =
-                if mlx then null
-                else craneLib.buildDepsOnly (
-                  commonArgs // { pname = "meethook-workspace"; version = "deps"; }
-                );
-            in
-            # doCheck is off: CI's `test` job already runs the full suite via `cargo nextest`
-            # on every push, including the AEC3/onnxruntime fixtures that a Nix build
-            # sandbox has no useful way to exercise. Re-running it inside crane's checkPhase
-            # would be redundant at best.
-            craneLib.buildPackage (
-              commonArgs
-              // {
-                inherit cargoArtifacts version;
-                pname = "meethook";
-                cargoExtraArgs = "--locked${features} --bin meethook";
-                doCheck = false;
-              }
-            );
-
-          meethook-cpu = mkMeethook { mlx = false; };
-          # Off macOS the `mlx` feature is a no-op, so the CPU package is the package.
-          meethook = if isMacos then mkMeethook { mlx = true; } else meethook-cpu;
+          # doCheck is off: CI's `test` job already runs the full suite via `cargo nextest`
+          # on every push, including the AEC3/onnxruntime fixtures that a Nix build
+          # sandbox has no useful way to exercise. Re-running it inside crane's checkPhase
+          # would be redundant at best.
+          meethook = craneLib.buildPackage (
+            commonArgs
+            // {
+              inherit cargoArtifacts version;
+              pname = "meethook";
+              cargoExtraArgs = "--locked --bin meethook";
+              doCheck = false;
+            }
+          );
 
           # macOS only: the menu bar recorder as `Meethook.app`, so it has its own identity for
           # the microphone, calendar and screen-capture permission prompts instead of borrowing
@@ -257,9 +190,8 @@
           # an empty `hash` on purpose, so `meethook-app` does not build there.
           #
           # `meethook-app-unsigned` is the local build: ad-hoc signed, which macOS identifies by
-          # the hash of this build, so grants must be repeated after every update. It copies the
-          # MLX `meethook`, so it is unsandboxed like that package, and uses Apple's
-          # /usr/bin/codesign, which a sandboxed build cannot reach.
+          # the hash of this build, so grants must be repeated after every update. It is unsandboxed
+          # because it uses Apple's /usr/bin/codesign, which a sandboxed build cannot reach.
           appRelease = builtins.fromJSON (builtins.readFile ./nix/app-release.json);
           appPinned = appRelease.hash != "";
           meethook-app =
@@ -318,10 +250,7 @@
             buildInputs = devShellBuildInputs;
             nativeBuildInputs = commonNativeBuildInputs;
 
-            shellHook = nixpkgs.lib.optionalString isMacos ''
-              # Ahead of nix's xcrun stub, so `mlx-sys` can compile Metal; see the definition.
-              export PATH="${xcrunMetalShim}/bin:$PATH"
-            '' + ''
+            shellHook = ''
               # Rewrites .git/hooks/{pre-commit,pre-push} from lefthook.yml.
               # Idempotent and safe to re-run on every activation.
               lefthook install > /dev/null
@@ -329,7 +258,7 @@
             '';
           };
 
-          inherit meethook meethook-cpu;
+          inherit meethook;
         } // nixpkgs.lib.optionalAttrs isMacos {
           inherit meethook-app meethook-app-unsigned;
         } // {
@@ -342,7 +271,7 @@
       devShells = nixpkgs.lib.genAttrs systems (system: { default = envs.${system}.devShell; });
       packages = nixpkgs.lib.genAttrs systems (system: {
         default = envs.${system}.meethook;
-        inherit (envs.${system}) meethook meethook-cpu;
+        inherit (envs.${system}) meethook;
       } // nixpkgs.lib.optionalAttrs (envs.${system} ? meethook-app) {
         inherit (envs.${system}) meethook-app meethook-app-unsigned;
       });

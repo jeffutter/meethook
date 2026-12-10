@@ -1,6 +1,6 @@
 //! Opening ONNX Runtime sessions.
 //!
-//! The ONNX graphs run through here -- the WeSpeaker embedder and the voice isolator's fallback
+//! The ONNX graphs run through here -- the WeSpeaker embedder and the Nemotron diarizer
 //! -- and both want the same thing: CoreML where the ops allow it (macOS), CPU everywhere else.
 //! That policy lives in one function rather than at each call site, so a future change to
 //! how this machine is driven is one edit rather than two.
@@ -10,7 +10,7 @@
 //! package such as `libonnxruntime-dev` elsewhere. When it finds none (the macOS dev shell, which
 //! has none on purpose) it downloads pyke's hash-pinned prebuilt and links it statically, which is
 //! what makes the macOS release a single file; see the `ort` entry in the workspace `Cargo.toml`
-//! and MLX.md for why that path was chosen over the (now deleted) dynamic-load one.
+//! for why that path was chosen over the (now deleted) dynamic-load one.
 
 use std::path::Path;
 
@@ -93,50 +93,13 @@ pub fn open_session(model_path: &Path) -> Result<Loaded> {
 /// out each time, and a CoreML partition boundary on every call would cost more than the
 /// network does.
 pub fn open_cpu_session(model_path: &Path) -> Result<Session> {
-    open_cpu_session_with_threads(model_path, None)
-}
-
-/// [`open_cpu_session`] with an intra-op thread count (`None` is ONNX Runtime's default, every
-/// logical core). For a large graph, like the voice isolator, that is dominated by matrix
-/// work: on an M1 Pro the default 10 threads include the 2 efficiency cores, and the
-/// performance cores wait on them at every operator. 8 threads measured about 20% faster
-/// (30-33 s against 40 s for the same two windows).
-pub fn open_cpu_session_with_threads(model_path: &Path, threads: Option<usize>) -> Result<Session> {
-    fn load(model_path: &Path, threads: Option<usize>) -> ort::Result<Session> {
-        let mut builder = Session::builder(environment()?)?;
-        if let Some(n) = threads {
-            builder = builder.with_intra_threads(n)?;
-        }
-        builder.commit_from_file(model_path)
+    fn load(model_path: &Path) -> ort::Result<Session> {
+        Session::builder(environment()?)?.commit_from_file(model_path)
     }
-    load(model_path, threads).map_err(|source| Error::Onnx {
+    load(model_path).map_err(|source| Error::Onnx {
         path: model_path.to_path_buf(),
         source: Box::new(source),
     })
-}
-
-/// Cores worth giving to a throughput-bound graph: the performance cores on Apple silicon,
-/// else `None` (let ONNX Runtime decide).
-pub fn performance_cores() -> Option<usize> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut value: libc::c_int = 0;
-        let mut size = std::mem::size_of::<libc::c_int>();
-        let name = c"hw.perflevel0.physicalcpu";
-        // SAFETY: `name` is NUL-terminated and `value`/`size` describe a c_int.
-        let rc = unsafe {
-            libc::sysctlbyname(
-                name.as_ptr(),
-                (&mut value as *mut libc::c_int).cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        return (rc == 0 && value > 0).then_some(value as usize);
-    }
-    #[allow(unreachable_code)]
-    None
 }
 
 #[cfg(test)]

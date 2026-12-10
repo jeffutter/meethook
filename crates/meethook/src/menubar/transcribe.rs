@@ -1,7 +1,7 @@
 //! One `meethook transcribe --json-progress` child, owned by the menu bar app.
 //!
-//! Transcription runs in a child process, not a thread, because transcribe.cpp and the voice
-//! isolator can crash inside C code that Rust cannot catch (`meethook-transcribe`'s `gpu.rs`),
+//! Transcription runs in a child process, not a thread, because transcribe.cpp and the ONNX
+//! graphs can crash inside C code that Rust cannot catch (`meethook-transcribe`'s `gpu.rs`),
 //! and a crash there must not end a recording that the app is making at the same time.
 //!
 //! The parent holds the write end of the child's stdin for the child's whole life. The child

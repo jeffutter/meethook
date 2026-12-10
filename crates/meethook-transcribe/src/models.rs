@@ -80,51 +80,15 @@ pub const NEMOTRON_DIARIZATION_MODEL: ModelSpec = ModelSpec {
     size_bytes: 200_706_784,
 };
 
-/// The voice isolator that strips room noise from the microphone track.
-///
-/// Inworld's voice isolator (Apache-2.0, a 64M-parameter denoiser) in the community ONNX
-/// conversion `mrfakename/voice-isolator-onnx`. Graph contract, from that model card and
-/// asserted in the `voice_isolator` module's ignored smoke test: input `spec` f32
-/// `[1, frames, 1025, 2]`, the real/imaginary STFT of 48 kHz mono audio (n_fft 2048, hop 480,
-/// periodic Hann, centred with reflect padding); output `correction` f32 `[1, frames, 1025, 2]`,
-/// a complex correction to add back through the inverse STFT. See [`crate::VoiceIsolator`].
-///
-/// The file name is the repository's `voice_isolator_offline.onnx` with underscores turned to
-/// hyphens, to match the other entries in this flat directory. Like [`ASR_MODEL`], the
-/// URL pins an immutable revision and the hash and size come from the git-LFS pointer served at
-/// the `raw/` path.
-pub const VOICE_ISOLATOR_MODEL: ModelSpec = ModelSpec {
-    file_name: "voice-isolator-offline.onnx",
-    url: "https://huggingface.co/mrfakename/voice-isolator-onnx/resolve/\
-          f97841f53d911c6aa6f1c7778e2d1d214c741861/voice_isolator_offline.onnx",
-    sha256: "11bd40a8089098d847a7c26aaf786b1af0383aa23ebe8a51c9d6877a5aa4ffd0",
-    size_bytes: 260_588_988,
-};
-
-/// The voice isolator's weights for the MLX engine (the `mlx` feature): the same Inworld model
-/// as [`VOICE_ISOLATOR_MODEL`], converted by `starkdmi/VoiceIsolatorMLX` (Apache-2.0) to fp16
-/// safetensors with the Mamba output projections folded and the ragged per-band layers packed
-/// into padded batched tensors, so it is not interchangeable with the ONNX graph. 152 MiB.
-/// The URL pins the repository revision; hash and size are the LFS pointer's.
-pub const VOICE_ISOLATOR_MLX_MODEL: ModelSpec = ModelSpec {
-    file_name: "voice-isolator-mlx-fp16.safetensors",
-    url: "https://huggingface.co/starkdmi/VoiceIsolator_v1_48K_MLX/resolve/\
-          0bf480815ac77bba0429a0aae96859759560f441/model_fp16.safetensors",
-    sha256: "ffb1f72732c430cab90228306a90f2bdc714eaa6f6ebab90196c60a6c1ee1d28",
-    size_bytes: 159_659_684,
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ALL: [&ModelSpec; 6] = [
+    const ALL: [&ModelSpec; 4] = [
         &ASR_MODEL,
         &EMBEDDING_MODEL,
         &FIRERED_VAD_MODEL,
         &NEMOTRON_DIARIZATION_MODEL,
-        &VOICE_ISOLATOR_MODEL,
-        &VOICE_ISOLATOR_MLX_MODEL,
     ];
 
     #[test]

@@ -28,7 +28,7 @@ use meethook_transcribe::CPU_ENV_VAR;
 use meethook_transcribe::{
     ASR_MODEL, AsrEngine, Attribution, Diarize, Download, EMBEDDING_MODEL, Engines,
     FIRERED_VAD_MODEL, FireRedVad, GateSpeechFinder, Isolation, IsolationStage,
-    NEMOTRON_DIARIZATION_MODEL, NemotronDiarizer, VocabularyChoice, VoiceIsolator, note, run_batch,
+    NEMOTRON_DIARIZATION_MODEL, NemotronDiarizer, Rnnoise, VocabularyChoice, note, run_batch,
 };
 
 /// Takes `<root>/write.lock`, or refuses naming whoever holds it.
@@ -163,12 +163,8 @@ fn transcribe_inner(
             let asr_model = fetch(&models_dir, &ASR_MODEL)?;
 
             let asr = AsrEngine::load(&asr_model, &vad)?;
-            // Only when isolation is on, and after everything cheaper: the factory only runs
-            // when there is real work, so `--no-isolate` and nothing-to-do runs fetch nothing.
-            // Failure here never fails the batch; sessions fall back to the plain mic track
-            // and say so.
             let isolation = if isolate {
-                open_isolation(&models_dir, &vad)
+                open_isolation(&vad)?
             } else {
                 Isolation::Off
             };
@@ -234,32 +230,13 @@ fn transcribe_inner(
     Ok(())
 }
 
-/// Loads the voice-isolator stage, or reports why it cannot be had.
-fn open_isolation(models_dir: &Path, vad: &Path) -> Isolation {
-    let load = || -> std::result::Result<IsolationStage, Box<dyn std::error::Error>> {
-        let model = VoiceIsolator::required_model();
-        if !models_dir.join(model.file_name).is_file() {
-            note!(
-                "Note: first run with mic isolation downloads {} MB of weights; later runs \
-                 do not. Pass --no-isolate to skip it.",
-                model.size_bytes / 1_000_000
-            );
-        }
-        fetch(models_dir, model)?;
-        let isolator = VoiceIsolator::open(models_dir)?;
-        let finder = GateSpeechFinder(FireRedVad::load(vad)?);
-        Ok(IsolationStage {
-            isolator: Box::new(isolator),
-            finder: Box::new(finder),
-        })
-    };
-    match load() {
-        Ok(stage) => Isolation::Ready(stage),
-        Err(e) => {
-            note!("Note: mic isolation unavailable ({e}); using the un-isolated mic track.");
-            Isolation::Unavailable(e.to_string())
-        }
-    }
+/// Builds the mic-denoising stage: RNNoise, which needs no model, and the speech finder that
+/// tells it where to work.
+fn open_isolation(vad: &Path) -> anyhow::Result<Isolation> {
+    Ok(Isolation::Ready(IsolationStage {
+        denoiser: Box::new(Rnnoise),
+        finder: Box::new(GateSpeechFinder(FireRedVad::load(vad)?)),
+    }))
 }
 
 /// Acquires one model, reporting its download identically to every other model's.
@@ -1021,15 +998,7 @@ mod tests {
         let text = THIRD_PARTY_LICENSES;
         assert!(text.starts_with("# Third-party licenses"));
         // Native code that is statically linked into a release, none of it visible to cargo.
-        for native in [
-            "ONNX Runtime",
-            "MLX",
-            "transcribe.cpp",
-            "ggml",
-            "Zstandard",
-            "VoiceIsolatorMLX",
-            "metal-cpp",
-        ] {
+        for native in ["ONNX Runtime", "RNNoise", "transcribe.cpp", "ggml"] {
             assert!(text.contains(native), "no notice for {native}");
         }
         // The Rust side, and that a real license text came with it rather than a bare name.

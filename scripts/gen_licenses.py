@@ -8,7 +8,7 @@ Two parts, because two kinds of code end up in the binary:
 
 - the Rust crates, from `cargo about` (config: about.toml, template: about.hbs), which reads
   cargo metadata for both release platforms and needs `cargo-about` on PATH (the dev shell has it);
-- the native code that is not a crate and that `cargo about` cannot see (ONNX Runtime, MLX,
+- the native code that is not a crate and that `cargo about` cannot see (ONNX Runtime,
   transcribe.cpp, ...), from the verbatim upstream texts in licenses/native/, listed in NATIVE below
   with the version and the way each one gets into the binary.
 
@@ -34,42 +34,6 @@ NATIVE = [
         ["onnxruntime.LICENSE", "onnxruntime.ThirdPartyNotices.txt"],
     ),
     (
-        "MLX",
-        "0.32.2, Apple (https://github.com/ml-explore/mlx)",
-        "compiled into the binary on macOS by mlx-sys",
-        ["mlx.LICENSE"],
-    ),
-    (
-        "mlx-c",
-        "bundled with mlx-sys 0.7.0 (https://github.com/ml-explore/mlx-c)",
-        "compiled into the binary on macOS by mlx-sys",
-        ["mlx-c.LICENSE"],
-    ),
-    (
-        "{fmt}",
-        "12.1.0 (https://github.com/fmtlib/fmt)",
-        "built by MLX and linked into the binary on macOS",
-        ["fmt.LICENSE"],
-    ),
-    (
-        "JSON for Modern C++ (nlohmann/json)",
-        "3.11.3 (https://github.com/nlohmann/json)",
-        "built by MLX and linked into the binary on macOS",
-        ["nlohmann-json.LICENSE"],
-    ),
-    (
-        "gguflib",
-        "as fetched by MLX 0.32.2",
-        "built by MLX and linked into the binary on macOS",
-        ["gguflib.LICENSE"],
-    ),
-    (
-        "metal-cpp",
-        "as fetched by MLX 0.32.2, Apple",
-        "headers compiled into MLX on macOS",
-        ["metal-cpp.LICENSE"],
-    ),
-    (
         "transcribe.cpp, ggml, miniz and Silero VAD",
         "as bundled in transcribe-cpp-sys 0.6.0 (https://github.com/handy-computer/transcribe.cpp)",
         "compiled into the binary by transcribe-cpp-sys (the speech-recognition engine; ggml is its "
@@ -82,18 +46,11 @@ NATIVE = [
         ],
     ),
     (
-        "Zstandard",
-        "1.5.7, Meta (https://github.com/facebook/zstd), under its BSD license",
-        "bundled in zstd-sys and linked statically on macOS (the embedded MLX shaders are "
-        "compressed with it)",
-        ["zstd.LICENSE"],
-    ),
-    (
-        "VoiceIsolatorMLX",
-        "commit 3d45405 (https://github.com/starkdmi/VoiceIsolatorMLX), Apache-2.0",
-        "its Metal kernel sources are copied into the binary on macOS, and the MLX engine is a "
-        "port of its network; the model is Inworld AI's voice isolator, Apache-2.0",
-        ["VoiceIsolatorMLX.LICENSE", "VoiceIsolatorMLX.NOTICE"],
+        "RNNoise",
+        "the algorithm and trained weights of Xiph.Org's RNNoise, as ported to Rust by nnnoiseless "
+        "0.5 (https://github.com/jneem/nnnoiseless), BSD-3-Clause",
+        "compiled into the binary by the nnnoiseless crate (the mic denoiser)",
+        ["rnnoise.LICENSE"],
     ),
 ]
 
