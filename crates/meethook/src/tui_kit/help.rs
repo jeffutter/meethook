@@ -42,7 +42,7 @@ impl HelpOverlay {
         popup(area, rows).height.saturating_sub(2) as usize
     }
 
-    /// Esc, `?` and `q` close; arrows, PgUp/PgDn, Home/End scroll. The scroll is clamped to
+    /// Esc, `?` and `q` close; arrows or j/k, PgUp/PgDn, Home/End or g/G scroll. The scroll is clamped to
     /// `rows_len - page`, so it never leaves blank space below the last row.
     pub fn handle_key(&mut self, ev: KeyEvent, rows_len: usize, page: usize) -> HelpOutcome {
         if ev.kind == KeyEventKind::Release {
@@ -56,8 +56,8 @@ impl HelpOverlay {
             KeyCode::Down | KeyCode::Char('j') => self.scroll += 1,
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(page),
             KeyCode::PageDown => self.scroll += page,
-            KeyCode::Home => self.scroll = 0,
-            KeyCode::End => self.scroll = max,
+            KeyCode::Home | KeyCode::Char('g') => self.scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => self.scroll = max,
             _ => {}
         }
         self.scroll = self.scroll.min(max);
@@ -119,7 +119,7 @@ impl HelpOverlay {
 mod tests {
     use super::*;
     use ratatui::crossterm::event::KeyModifiers;
-    use ratatui::style::Color;
+    use ratatui::style::Modifier;
 
     fn rows(n: usize) -> Vec<HelpRow> {
         (0..n)
@@ -193,6 +193,10 @@ mod tests {
         assert_eq!(h.scroll, 2);
         h.handle_key(key(KeyCode::Home), all.len(), page);
         assert_eq!(h.scroll, 0);
+        h.handle_key(key(KeyCode::Char('G')), all.len(), page);
+        assert_eq!(h.scroll, 6);
+        h.handle_key(key(KeyCode::Char('g')), all.len(), page);
+        assert_eq!(h.scroll, 0);
         h.handle_key(key(KeyCode::Up), all.len(), page);
         assert_eq!(h.scroll, 0);
     }
@@ -230,8 +234,11 @@ mod tests {
             unicode: true,
         };
         HelpOverlay::default().render(&mut buf, area, "Help", &rows(3), &theme);
-        assert_eq!(buf[(1, 2)].fg, Color::DarkGray, "disabled row k1");
-        assert_ne!(buf[(1, 3)].fg, Color::DarkGray);
+        assert!(
+            buf[(1, 2)].modifier.contains(Modifier::DIM),
+            "disabled row k1"
+        );
+        assert!(!buf[(1, 3)].modifier.contains(Modifier::DIM));
         for (w, h) in [(0, 0), (2, 2), (3, 3)] {
             let a = Rect::new(0, 0, w, h);
             HelpOverlay::default().render(&mut Buffer::empty(a), a, "T", &rows(4), &theme);

@@ -23,7 +23,7 @@
 
 [package]
 name = "meethook-record"
-version = "0.5.2"
+version = "0.5.4"
 description = "Dual-track (microphone + system audio) macOS capture into a meethook session directory"
 edition = "2024"
 rust-version = "1.92"
@@ -48,7 +48,7 @@ meethook-session = { path = "../meethook-session" }
 
 jiff = "1"
 libc = "0.2"
-mach2 = "0.7"
+mach2 = "0.8"
 thiserror = "2"
 
 # Apple framework bindings. Deliberately one binding family (objc2) for every framework

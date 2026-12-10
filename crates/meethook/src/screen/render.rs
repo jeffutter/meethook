@@ -33,9 +33,9 @@
 use meethook_enroll::{Assertion, GroupConsequence, Resolution, incomplete, speech};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style, Stylize};
+use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
 use super::Sounding;
 use super::keys::Keys;
@@ -200,18 +200,24 @@ pub fn draw(
     let panes = layout(split[0], view.meeting.is_some());
 
     if let Some(banner) = panes.banner {
-        meeting_banner(frame, banner, view);
+        meeting_banner(frame, banner, view, theme);
     }
     voices(frame, panes.voices, view, theme);
     question(frame, panes.question, view);
     candidates(frame, panes.candidates, view, theme);
-    consequence(frame, panes.consequence, view);
+    consequence(frame, panes.consequence, view, theme);
     if let Some(area) = panes.who {
-        who(frame, area, view);
+        who(frame, area, view, theme);
     }
-    snippets(frame, panes.said, view, sounding.and_then(|s| s.line));
+    snippets(
+        frame,
+        panes.said,
+        view,
+        sounding.and_then(|s| s.line),
+        theme,
+    );
     if let Some(area) = panes.log {
-        log(frame, area, narration);
+        log(frame, area, narration, theme);
     }
     footer(frame, split[1], view, sounding, &hints, theme);
 
@@ -236,10 +242,10 @@ const MEETING_PREFIX: &str = "meeting   ";
 /// interior. The phrase is the one the line prompt prints under the count line, minus the
 /// indent, so the two surfaces say the same thing about the same meeting -- and when the row
 /// runs short, [`clause_within`] decides which half of it yields.
-fn meeting_banner(frame: &mut Frame, area: Rect, view: &View<'_>) {
+fn meeting_banner(frame: &mut Frame, area: Rect, view: &View<'_>, theme: &Theme) {
     let Some(meeting) = view.meeting else { return };
     let width = area.width.saturating_sub(MEETING_PREFIX.len() as u16) as usize;
-    let clause = clause_within(&meeting.title, meeting.fit.caveat(), width);
+    let clause = clause_within(&meeting.title, meeting.fit.caveat(), width, theme);
     frame.render_widget(
         Paragraph::new(Line::from(format!("{MEETING_PREFIX}{clause}")).bold()),
         area,
@@ -253,9 +259,9 @@ fn meeting_banner(frame: &mut Frame, area: Rect, view: &View<'_>) {
 /// -- so it is never the half that yields while there is a title to yield instead. Only when
 /// the caveat alone outgrows the row -- the 80-column floor with the longest of them -- does it
 /// take the cut itself, from the end, keeping the word that says the match is not strong.
-fn clause_within(title: &str, caveat: Option<&str>, width: usize) -> String {
+fn clause_within(title: &str, caveat: Option<&str>, width: usize, theme: &Theme) -> String {
     let Some(caveat) = caveat else {
-        return within(title, width);
+        return within(title, width, theme);
     };
     let clause = format!("{title}  ({caveat})");
     if clause.chars().count() <= width {
@@ -264,9 +270,9 @@ fn clause_within(title: &str, caveat: Option<&str>, width: usize) -> String {
     let decorated = format!("  ({caveat})");
     let room = width.saturating_sub(decorated.chars().count());
     if room > 0 {
-        return format!("{}{decorated}", within(title, room));
+        return format!("{}{decorated}", within(title, room, theme));
     }
-    within(&format!("({caveat})"), width)
+    within(&format!("({caveat})"), width, theme)
 }
 
 /// The longest prefix of `text` that fits `width` characters, with an ellipsis standing in for
@@ -276,15 +282,17 @@ fn clause_within(title: &str, caveat: Option<&str>, width: usize) -> String {
 /// Character counts rather than cell widths, the way the footer assumes of its key list -- a
 /// title wider than its character count clips at the buffer's edge, which is a degradation
 /// rather than a failure.
-fn within(text: &str, width: usize) -> String {
+fn within(text: &str, width: usize, theme: &Theme) -> String {
     if text.chars().count() <= width {
         return text.to_string();
     }
-    if width == 0 {
-        return String::new();
-    }
-    let mut out: String = text.chars().take(width - 1).collect();
-    out.push('…');
+    let mark = theme.ellipsis();
+    // Too narrow to say that anything was cut.
+    let Some(room) = width.checked_sub(mark.chars().count()) else {
+        return text.chars().take(width).collect();
+    };
+    let mut out: String = text.chars().take(room).collect();
+    out.push_str(mark);
     out
 }
 
@@ -306,19 +314,19 @@ fn voices(frame: &mut Frame, area: Rect, view: &View<'_>, theme: &Theme) {
                 selected += 1;
             }
         }
-        items.push(ListItem::new(voice_line(row)));
+        items.push(ListItem::new(voice_line(row, theme)));
     }
 
     let title = format!(" voices  {}  {} ", view.session, view.position);
     let list = List::new(items)
         .block(bordered_pane(&title, view.focus == Focus::Voices, theme))
         .highlight_symbol("> ")
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        .highlight_style(theme.selected());
     let mut state = ListState::default().with_selected(Some(selected));
     frame.render_stateful_widget(list, area, &mut state);
 }
 
-fn voice_line(row: &Row) -> Line<'static> {
+fn voice_line(row: &Row, theme: &Theme) -> Line<'static> {
     let mut spans = match row.fragments {
         // A composite stands in for its members: the count and the total talk time say what
         // answering would commit, not what any one member said, and "most like Ivan" rides the
@@ -327,11 +335,12 @@ fn voice_line(row: &Row) -> Line<'static> {
         Some(count) => {
             let mut spans = vec![Span::raw(format!("{:<12} ", row.number))];
             spans.push(Span::raw(format!(
-                "{count} fragments · {}",
+                "{count} fragments {} {}",
+                theme.dot(),
                 speech(row.speech_seconds)
             )));
             if !row.label.is_empty() {
-                spans.push(Span::raw(" · ").dim());
+                spans.push(Span::raw(format!(" {} ", theme.dot())).dim());
                 spans.push(Span::raw(row.label.clone()).bold());
                 if let Some(similarity) = row.similarity {
                     spans.push(Span::raw(format!(" ({similarity:.2})")).dim());
@@ -418,10 +427,11 @@ fn candidates(frame: &mut Frame, area: Rect, view: &View<'_>, theme: &Theme) {
     // when text matches nothing.
     items.push(ListItem::new(Line::from(new_person(view))));
 
-    // A trailing underscore is the cursor: it is what says printable keys are being typed rather
+    // The trailing cursor is what says printable keys are being typed rather
     // than obeyed, which is the one thing about the mode that has to be visible.
     let title = match (view.mode, view.filter.is_empty()) {
-        (Mode::Filter, _) => format!(" filter: {}_ ", view.filter),
+        (Mode::Filter, _) => format!(" filter: {}{} ", view.filter, theme.text_cursor()),
+        (Mode::Name, _) => format!(" new name: {}{} ", view.filter, theme.text_cursor()),
         (Mode::Normal, true) => " resembles ".to_string(),
         (Mode::Normal, false) => format!(" filter: {} ", view.filter),
     };
@@ -432,7 +442,7 @@ fn candidates(frame: &mut Frame, area: Rect, view: &View<'_>, theme: &Theme) {
             theme,
         ))
         .highlight_symbol("> ")
-        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+        .highlight_style(theme.selected());
     let mut state = ListState::default().with_selected(view.candidate);
     frame.render_stateful_widget(list, area, &mut state);
 }
@@ -468,7 +478,7 @@ fn candidate_line(candidate: &Candidate) -> Line<'static> {
 /// the same entry either way.
 fn new_person(view: &View<'_>) -> Vec<Span<'static>> {
     match view.filter.trim().is_empty() {
-        true => vec![Span::raw("+ somebody new (type a name first)").dim()],
+        true => vec![Span::raw("+ somebody new ([n] to type a name)").dim()],
         false => {
             let typed = view.filter.trim().to_string();
             let note = match view.resolution {
@@ -486,7 +496,7 @@ fn new_person(view: &View<'_>) -> Vec<Span<'static>> {
 ///
 /// One pane for both, because they are the same question asked of the same row and only one of
 /// them ever has an answer: a refused candidate would do nothing at all.
-fn consequence(frame: &mut Frame, area: Rect, view: &View<'_>) {
+fn consequence(frame: &mut Frame, area: Rect, view: &View<'_>, theme: &Theme) {
     // The staged group previews the operation the user is about to perform -- what committing
     // it with the highlighted name would do -- so while it is on screen the pane shows only
     // that: two previews in a two-inner-row pane is noise, and the group's own lines already
@@ -538,7 +548,7 @@ fn consequence(frame: &mut Frame, area: Rect, view: &View<'_>) {
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
-            .block(Block::default().borders(Borders::ALL).title(title)),
+            .block(bordered_pane(title, false, theme)),
         area,
     );
 }
@@ -596,7 +606,7 @@ fn bundle_line(bundle: &GroupConsequence) -> String {
 ///
 /// Not wrapped, for the reason `log` is not: a row per fact, clipped at the pane's edge, so a long
 /// session list cannot push the incompleteness line off the bottom.
-fn who(frame: &mut Frame, area: Rect, view: &View<'_>) {
+fn who(frame: &mut Frame, area: Rect, view: &View<'_>, theme: &Theme) {
     let highlighted = view.highlighted().map(|candidate| candidate.name.as_str());
     // Dynamic like the candidates pane's title already is: the pane is about one person, and
     // naming them in the border is what stops the rows below reading as being about the voice.
@@ -657,7 +667,7 @@ fn who(frame: &mut Frame, area: Rect, view: &View<'_>) {
     }
 
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
+        Paragraph::new(lines).block(bordered_pane(&title, false, theme)),
         area,
     );
 }
@@ -691,10 +701,16 @@ fn listed(sessions: usize, budget: usize) -> (usize, bool) {
 /// "said this far in" rather than as a clock, and it rounds -- two lines less than a second apart
 /// can show the same time. That is fine: the marker says which row is selected, and the time is
 /// orientation rather than an index.
-fn snippets(frame: &mut Frame, area: Rect, view: &View<'_>, sounding: Option<usize>) {
+fn snippets(
+    frame: &mut Frame,
+    area: Rect,
+    view: &View<'_>,
+    sounding: Option<usize>,
+    theme: &Theme,
+) {
     let title = match view.snippets.len() {
         0 => " said  (nothing was transcribed for this voice) ".to_string(),
-        total => format!(" said  line {} of {total}  [ ] moves ", view.snippet + 1),
+        total => format!(" said  line {} of {total}  [ and ] move ", view.snippet + 1),
     };
     let lines: Vec<Line> = view
         .snippets
@@ -720,13 +736,13 @@ fn snippets(frame: &mut Frame, area: Rect, view: &View<'_>, sounding: Option<usi
         })
         .collect();
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
+        Paragraph::new(lines).block(bordered_pane(&title, false, theme)),
         area,
     );
 }
 
 /// The run's own narration, placed in the frame rather than scrolled past it.
-fn log(frame: &mut Frame, area: Rect, narration: &[String]) {
+fn log(frame: &mut Frame, area: Rect, narration: &[String], theme: &Theme) {
     let height = area.height.saturating_sub(2) as usize;
     let tail = narration.len().saturating_sub(height);
     let lines: Vec<Line> = narration[tail..]
@@ -734,7 +750,7 @@ fn log(frame: &mut Frame, area: Rect, narration: &[String]) {
         .map(|line| Line::from(line.as_str()))
         .collect();
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" run ")),
+        Paragraph::new(lines).block(bordered_pane(" run ", false, theme)),
         area,
     );
 }
@@ -802,6 +818,7 @@ mod tests {
     use super::super::state::{Context, Cost, Costs, Event, Mark, Row, Screen, VoiceView};
     use super::super::who::tests::{holding, names, scanned};
     use super::{Progress, Sounding, clause_within, draw, incomplete, layout, listed, voice_line};
+    use crate::tui_kit::testing::{ASCII, check_themes, rows};
     use crate::tui_kit::{HelpOverlay, Theme};
 
     use meethook_session::Displaced;
@@ -1012,8 +1029,19 @@ mod tests {
         narration: Vec<String>,
     ) -> Vec<String> {
         let buffer = frame_buffer(
-            width, height, costs, keys, snippets, sounding, status, context, meeting, middle,
-            narration, false,
+            width,
+            height,
+            costs,
+            keys,
+            snippets,
+            sounding,
+            status,
+            context,
+            meeting,
+            middle,
+            narration,
+            false,
+            Theme::default(),
         );
         (0..buffer.area.height)
             .map(|y| {
@@ -1042,6 +1070,7 @@ mod tests {
         middle: Attribution,
         narration: Vec<String>,
         help_open: bool,
+        theme: Theme,
     ) -> ratatui::buffer::Buffer {
         let session = SessionId::parse("20260819-100000").expect("a well-formed session id");
         let labels = [
@@ -1112,7 +1141,7 @@ mod tests {
         }
         let view = screen.view(&voice, costs, context);
 
-        let keys = Keys::new(Theme::default());
+        let keys = Keys::new(theme);
         let mut help = help_open.then(HelpOverlay::default);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test backend");
         terminal
@@ -1149,6 +1178,23 @@ mod tests {
     /// three below-floor fragments the run bundled and offers as the question about its first
     /// member. The composite-row tests vary nothing else.
     fn bundled(width: u16, height: u16, costs: &dyn Costs, keys: &[Event]) -> Vec<String> {
+        rows(&bundled_buffer(
+            width,
+            height,
+            costs,
+            keys,
+            Theme::default(),
+        ))
+    }
+
+    /// [`bundled`] as the buffer, under a chosen theme.
+    fn bundled_buffer(
+        width: u16,
+        height: u16,
+        costs: &dyn Costs,
+        keys: &[Event],
+        theme: Theme,
+    ) -> ratatui::buffer::Buffer {
         let session = SessionId::parse("20260819-100000").expect("a well-formed session id");
         let labels = [
             (
@@ -1248,27 +1294,9 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("a test backend");
         terminal
-            .draw(|frame| {
-                draw(
-                    frame,
-                    &view,
-                    &narration,
-                    None,
-                    &Keys::new(Theme::default()),
-                    None,
-                )
-            })
+            .draw(|frame| draw(frame, &view, &narration, None, &Keys::new(theme), None))
             .expect("drawing into a buffer cannot fail");
-        let buffer = terminal.backend().buffer().clone();
-        (0..buffer.area.height)
-            .map(|y| {
-                (0..buffer.area.width)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect()
+        terminal.backend().buffer().clone()
     }
 
     /// AC from the drawing side: an open bundle renders as one composite row -- the count and
@@ -1388,7 +1416,7 @@ mod tests {
     fn the_footer_advertises_the_assertion_key() {
         let idle = painted(130, 30, &Free, &[]).join("\n");
         assert!(
-            idle.contains("[Enter] choose | [a] assert | [m] mark"),
+            idle.contains("[Enter] choose | [n] new person | [a] assert | [m] mark"),
             "{idle}"
         );
     }
@@ -1479,7 +1507,7 @@ mod tests {
             current: false,
             fragments: None,
         };
-        let rendered: String = voice_line(&row)
+        let rendered: String = voice_line(&row, &Theme::default())
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
@@ -1503,7 +1531,7 @@ mod tests {
             current: false,
             fragments: None,
         };
-        let rendered: String = voice_line(&quiet)
+        let rendered: String = voice_line(&quiet, &Theme::default())
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
@@ -1528,7 +1556,7 @@ mod tests {
             current: true,
             fragments: None,
         };
-        let rendered: String = voice_line(&row)
+        let rendered: String = voice_line(&row, &Theme::default())
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
@@ -1560,7 +1588,7 @@ mod tests {
             current: false,
             fragments: None,
         };
-        let rendered: String = voice_line(&named)
+        let rendered: String = voice_line(&named, &Theme::default())
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
@@ -1583,7 +1611,7 @@ mod tests {
             current: false,
             fragments: None,
         };
-        let rendered: String = voice_line(&unknown)
+        let rendered: String = voice_line(&unknown, &Theme::default())
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
@@ -1685,7 +1713,7 @@ mod tests {
     #[test]
     fn the_said_pane_marks_the_selected_line_and_when_it_was_said() {
         let first = painted(110, 30, &Free, &[]).join("\n");
-        assert!(first.contains("said  line 1 of 2  [ ] moves"), "{first}");
+        assert!(first.contains("said  line 1 of 2  [ and ] move"), "{first}");
         assert!(
             first.contains(">     12s  \"so where did we land"),
             "the selected row, marked and timed\n{first}"
@@ -1696,7 +1724,10 @@ mod tests {
         );
 
         let second = painted(110, 30, &Free, &[Event::SnippetDown]).join("\n");
-        assert!(second.contains("said  line 2 of 2  [ ] moves"), "{second}");
+        assert!(
+            second.contains("said  line 2 of 2  [ and ] move"),
+            "{second}"
+        );
         assert!(
             second.contains(">  1m 47s  \"right, next week\""),
             "the marker moved with the selection\n{second}"
@@ -1862,7 +1893,9 @@ mod tests {
     fn the_footer_offers_the_guess_keys_only_where_they_work() {
         let live = guessed(140, 30, &Free, &[]).join("\n");
         assert!(
-            live.contains("[Enter] choose | [y] confirm | [r] reject | [a] assert"),
+            live.contains(
+                "[Enter] choose | [y] confirm | [r] reject | [n] new person | [a] assert"
+            ),
             "beside the choose slot they interact with\n{live}"
         );
 
@@ -1871,7 +1904,7 @@ mod tests {
         // the guess on screen stays unambiguous, so `r` remains.
         let typing = guessed(140, 30, &Free, &[Event::Filter('z')]).join("\n");
         assert!(
-            typing.contains("[Enter] choose | [r] reject | [n] new | [a] assert"),
+            typing.contains("[Enter] choose | [r] reject | [n] new person | [a] assert"),
             "{typing}"
         );
         assert!(
@@ -2085,6 +2118,8 @@ mod tests {
     /// beginning when even it alone outgrows the row.
     #[test]
     fn the_clause_budget_protects_the_caveat() {
+        let clause_within =
+            |title, caveat, width| clause_within(title, caveat, width, &Theme::default());
         assert_eq!(clause_within("Standup", None, 20), "Standup");
         assert_eq!(clause_within("Standup", None, 4), "Sta…");
         assert_eq!(clause_within("Standup", None, 0), "");
@@ -2102,6 +2137,14 @@ mod tests {
             clause_within("Standup", Some("a caveat that will not fit"), 10),
             "(a caveat…"
         );
+        // The ASCII cut is three characters wide, and still fits the row it was given.
+        let ascii = Theme {
+            color: false,
+            unicode: false,
+        };
+        for (width, want) in [(6, "Sta..."), (3, "..."), (2, "St"), (0, "")] {
+            assert_eq!(super::clause_within("Standup", None, width, &ascii), want);
+        }
     }
 
     /// AC #1 and AC #2 from the drawing side: how many recordings the highlighted candidate has,
@@ -2257,6 +2300,7 @@ mod tests {
             Attribution::Unknown("Unknown 2".to_string()),
             vec!["20260819-100000  3 voice(s) to ask about".to_string()],
             help_open,
+            Theme::default(),
         )
     }
 
@@ -2456,7 +2500,7 @@ mod tests {
         assert!(whole.contains(" keys "), "{whole}");
         assert!(whole.contains("Quit"), "{whole}");
         assert!(whole.contains("Type into the candidate filter"), "{whole}");
-        assert!(whole.contains("Move down in the focused pane"), "{whole}");
+        assert!(whole.contains("Move down (alias)"), "{whole}");
         assert!(
             !buffer_at(100, 40, &[], false)
                 .content()
@@ -2465,6 +2509,131 @@ mod tests {
                 .collect::<String>()
                 .contains(" keys "),
             "closed it draws nothing"
+        );
+    }
+
+    /// Every state the frame can be in, at the stacked and the side-by-side size, under every
+    /// theme: no renderer names a colour or a glyph of its own.
+    #[test]
+    fn every_state_obeys_no_color_and_a_non_utf8_locale() {
+        let late = MeetingLabel {
+            title: "Quarterly infrastructure planning and migration review with the platform group"
+                .to_owned(),
+            fit: MeetingFit::JoinedLate,
+            event_id: "EVENT-1".to_owned(),
+        };
+        let playing = Sounding {
+            progress: Progress {
+                elapsed: Duration::from_secs(3),
+                length: Duration::from_secs(30),
+            },
+            line: Some(0),
+        };
+        type Case<'a> = (
+            &'a str,
+            &'a dyn Costs,
+            &'a [Event],
+            Option<Sounding>,
+            Option<&'a MeetingLabel>,
+            bool,
+        );
+        let cases: [Case<'_>; 9] = [
+            ("normal", &Free, &[], None, None, false),
+            (
+                "filter",
+                &Free,
+                &[Event::EnterFilter, Event::Filter('i')],
+                None,
+                None,
+                false,
+            ),
+            (
+                "new name",
+                &Free,
+                &[Event::EnterName, Event::Filter('z')],
+                None,
+                None,
+                false,
+            ),
+            (
+                "staged group",
+                &StagesGroup,
+                &[Event::Mark],
+                None,
+                None,
+                false,
+            ),
+            ("refused", &Vetoes, &[], None, None, false),
+            ("cut title", &Free, &[], None, Some(&late), false),
+            ("playing", &Free, &[], Some(playing), None, false),
+            ("help", &Free, &[], None, None, true),
+            (
+                "assertion",
+                &Asserts,
+                &[Event::FocusNext],
+                None,
+                None,
+                false,
+            ),
+        ];
+        for (width, height) in [(140, 30), (80, 24)] {
+            for (name, costs, events, sounding, meeting, help) in cases {
+                check_themes(&format!("{name} at {width}x{height}"), |theme| {
+                    frame_buffer(
+                        width,
+                        height,
+                        costs,
+                        events,
+                        &said(),
+                        sounding,
+                        None,
+                        Context::Reading,
+                        meeting,
+                        Attribution::Unknown("Unknown 2".to_string()),
+                        vec!["20260819-100000  3 voice(s) to ask about".to_string()],
+                        help,
+                        theme,
+                    )
+                });
+            }
+            check_themes(&format!("bundle at {width}x{height}"), |theme| {
+                bundled_buffer(width, height, &Free, &[], theme)
+            });
+        }
+    }
+
+    /// The whole frame, exactly, where colour and Unicode are both off.
+    #[test]
+    fn the_ascii_frame_is_exactly_this() {
+        let buffer = bundled_buffer(80, 24, &Free, &[], ASCII);
+        assert_eq!(
+            rows(&buffer),
+            [
+                "+ voices  20260819-100000  3/5 ------------------------------------------------+",
+                "|  Unknown 2      1m 35s  --                                                   |",
+                "|  -- quieter than the prompt floor --                                         |",
+                "|> Unknown 3    3 fragments - 4s - most like Ivan (0.71)    <- asking          |",
+                "+------------------------------------------------------------------------------+",
+                " who is Unknown 3?  2s",
+                "+ resembles -------------------------------------------------------------------+",
+                "|> Milo                   0.71   3 ref                                         |",
+                "|  Ivan                   0.38   1 ref                                         |",
+                "|  + somebody new ([n] to type a name)                                         |",
+                "|                                                                              |",
+                "|                                                                              |",
+                "+------------------------------------------------------------------------------+",
+                "+ would -----------------------------------------------------------------------+",
+                "|would enrol Milo from this voice                                              |",
+                "|                                                                              |",
+                "+------------------------------------------------------------------------------+",
+                "+ said  line 1 of 2  [ and ] move ---------------------------------------------+",
+                "|>     12s  \"so where did we land on the migration\"                            |",
+                "|   1m 47s  \"right, next week\"                                                 |",
+                "+------------------------------------------------------------------------------+",
+                "[j] down | [k] up | [Tab] pane | [Enter] choose | [n] new person | [a] assert",
+                "[m] mark | [w] work on | [s] skip | [x] leave | [p] play | [P] line | [/] filter",
+                "[?] help | [q] quit",
+            ]
         );
     }
 }

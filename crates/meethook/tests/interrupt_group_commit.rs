@@ -197,15 +197,14 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 // --- the attempt ---------------------------------------------------------------------------
 
-/// The gesture: focus the voice list, mark each row, type the name into the filter, leave the
-/// filter, and press the new-person key that commits the staged group. The settles matter: each
-/// mark must land on its own row, and Esc must not share a read with the key after it or the
-/// terminal decoder reports the pair as Alt-n. Only the final key goes out without a settle, so
-/// the walk's first write races the caller's first poll and nothing in between.
+/// The gesture: focus the voice list, mark each row, press the new-person key, type the name, and
+/// press Enter, which commits the staged group. The settles matter: each mark must land on its
+/// own row. Only the final key goes out without a settle, so the walk's first write races the
+/// caller's first poll and nothing in between.
 fn mark_all_and_name(driver: &mut Driver) {
-    driver.feed(&[b"h", b"m", b"j", b"m", b"j", b"m", b"/"]);
-    driver.feed(&[NAME.as_bytes(), b"\x1b"]);
-    driver.write_now(b"n");
+    driver.feed(&[b"h", b"m", b"j", b"m", b"j", b"m", b"n"]);
+    driver.feed(&[NAME.as_bytes()]);
+    driver.write_now(b"\r");
 }
 
 /// An attempt that caught nothing: the process finished before the kill, or the kill landed

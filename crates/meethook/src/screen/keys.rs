@@ -23,12 +23,13 @@ use crate::tui_kit::{Binding, Context, HelpRow, Hint, KeySpec, Keymap, Theme, ke
 
 pub const NORMAL: Context = Context("normal");
 pub const FILTER: Context = Context("filter");
+pub const NAME: Context = Context("name");
 
 /// The play key's hint when the voice has no samples.
 const PLAY_NO_AUDIO: &str = "play (no audio)";
-/// The play-the-line key's hint when the selected line has no samples.
 /// Enter's hint on the voice list while the cursor is off the voice being asked about.
 const WORK_ON: &str = "work on";
+/// The play-the-line key's hint when the selected line has no samples.
 const LINE_NO_AUDIO: &str = "line (no audio)";
 
 pub struct Keys {
@@ -52,24 +53,19 @@ fn b(
     }
 }
 
-fn table() -> Vec<Binding<Event>> {
+pub(crate) fn table() -> Vec<Binding<Event>> {
     use Event as E;
     let ch = KeySpec::ch;
     let key = KeySpec::key;
     let ctrl = KeySpec::ctrl;
     let n = NORMAL;
     let f = FILTER;
+    let nm = NAME;
     vec![
         // Movement. Acts on whichever pane has the focus.
-        b(
-            n,
-            ch('j'),
-            E::MoveDown,
-            "down",
-            "Move down in the focused pane",
-        ),
+        b(n, ch('j'), E::MoveDown, "down", "Move down"),
         b(n, key(KeyCode::Down), E::MoveDown, "", "Move down (alias)"),
-        b(n, ch('k'), E::MoveUp, "up", "Move up in the focused pane"),
+        b(n, ch('k'), E::MoveUp, "up", "Move up"),
         b(n, key(KeyCode::Up), E::MoveUp, "", "Move up (alias)"),
         b(n, ch('g'), E::Top, "", "First row"),
         b(n, key(KeyCode::Home), E::Top, "", "First row (alias)"),
@@ -132,9 +128,9 @@ fn table() -> Vec<Binding<Event>> {
         b(
             n,
             ch('n'),
-            E::NewPerson,
-            "new",
-            "Answer with the filter text as somebody new",
+            E::EnterName,
+            "new person",
+            "Type the name of somebody new; Enter accepts it",
         ),
         b(
             n,
@@ -237,6 +233,29 @@ fn table() -> Vec<Binding<Event>> {
             "Delete a character",
         ),
         b(f, ctrl('c'), E::Quit, "quit", "Quit"),
+        // Name mode: type a new person's name, Enter accepts it, Esc abandons it.
+        b(
+            nm,
+            key(KeyCode::Enter),
+            E::NewPerson,
+            "accept",
+            "Accept the typed name as somebody new",
+        ),
+        b(
+            nm,
+            key(KeyCode::Esc),
+            E::CancelName,
+            "cancel",
+            "Abandon the name",
+        ),
+        b(
+            nm,
+            key(KeyCode::Backspace),
+            E::Backspace,
+            "",
+            "Delete a character",
+        ),
+        b(nm, ctrl('c'), E::Quit, "quit", "Quit"),
     ]
 }
 
@@ -295,6 +314,7 @@ impl Keys {
         match view.mode {
             Mode::Normal => NORMAL,
             Mode::Filter => FILTER,
+            Mode::Name => NAME,
         }
     }
 
@@ -310,7 +330,7 @@ impl Keys {
         }
         match key.code {
             KeyCode::Char(c)
-                if ctx == FILTER
+                if (ctx == FILTER || ctx == NAME)
                     && !c.is_control()
                     && !key
                         .modifiers
@@ -650,7 +670,7 @@ pub mod tests {
         // No guess, no filter text, nothing refused.
         viewed(&Free, false, true, &[], |view| {
             let hints = labels(view);
-            for gone in ["[y]", "y confirm", "r reject", "o anyway", "n new"] {
+            for gone in ["[y]", "y confirm", "r reject", "o anyway"] {
                 assert!(!hints.iter().any(|h| h == gone), "{gone} in {hints:?}");
             }
             assert!(hints.contains(&"Enter choose".to_string()));
@@ -660,7 +680,11 @@ pub mod tests {
         assert_eq!(event_of(&[], plain('y')), None);
         assert_eq!(event_of(&[], plain('r')), None);
         assert_eq!(event_of(&[], plain('o')), None);
-        assert_eq!(event_of(&[], plain('n')), None, "no name typed yet");
+        assert_eq!(
+            event_of(&[], plain('n')),
+            Some(Event::EnterName),
+            "n starts typing a new name, whatever the filter holds"
+        );
         assert_eq!(event_of(&[], press(KeyCode::Esc)), None, "nothing to clear");
 
         // A guess brings both guess keys, and the typed name brings `n` and Esc.
@@ -670,10 +694,23 @@ pub mod tests {
             assert!(hints.contains(&"r reject".to_string()));
         });
         let typed = [Event::EnterFilter, Event::Filter('Z'), Event::LeaveFilter];
-        assert_eq!(event_of(&typed, plain('n')), Some(Event::NewPerson));
+        assert_eq!(event_of(&typed, plain('n')), Some(Event::EnterName));
         assert_eq!(
             event_of(&typed, press(KeyCode::Esc)),
             Some(Event::ClearFilter)
+        );
+
+        // Name mode: letters (`n` and `y` included) are text, Enter accepts, Esc abandons.
+        let naming = [Event::EnterName, Event::Filter('Z')];
+        assert_eq!(event_of(&naming, plain('n')), Some(Event::Filter('n')));
+        assert_eq!(event_of(&naming, plain('y')), Some(Event::Filter('y')));
+        assert_eq!(
+            event_of(&naming, press(KeyCode::Enter)),
+            Some(Event::NewPerson)
+        );
+        assert_eq!(
+            event_of(&naming, press(KeyCode::Esc)),
+            Some(Event::CancelName)
         );
 
         // A refused-for-taking row swaps Enter for `o`; Enter still reaches the state machine.

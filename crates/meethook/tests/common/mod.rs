@@ -173,6 +173,9 @@ impl Driver {
             .arg(root)
             .args(args)
             .env("TERM", "xterm-256color")
+            // The frames pick their glyphs from the locale, and the live proof greps for the
+            // Unicode ones.
+            .env("LC_ALL", "en_US.UTF-8")
             // The three diagnostic switches print through the record crate's `Output`, which
             // writes stderr -- and stderr is wired to the same pty slave as the frame's stdout.
             // A test that reconstructs the screen from those bytes would therefore parse

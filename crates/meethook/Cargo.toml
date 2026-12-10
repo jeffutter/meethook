@@ -47,3 +47,6 @@ libc = { workspace = true }
 # roots its own workspace; see crates/meethook-record/Cargo.toml for the rest of the story.
 [target.'cfg(target_os = "macos")'.dependencies]
 meethook-record = { path = "../meethook-record" }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-foundation = { workspace = true }

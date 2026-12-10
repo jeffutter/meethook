@@ -125,7 +125,8 @@ impl NotePacer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record_screen::state::{Phase, State};
+    use crate::record_screen::state::State;
+    use crate::record_status::Phase;
     use meethook_session::SessionId;
 
     const T0: Duration = Duration::ZERO;
@@ -225,14 +226,14 @@ mod tests {
         for note in p.release(T0) {
             s.apply(&note);
         }
-        assert_eq!(s.phase, Phase::Finalizing);
+        assert_eq!(s.status.phase, Phase::Finalizing);
         for note in p.release(END_NOTICE_FLOOR - EPS) {
             s.apply(&note);
         }
-        assert_eq!(s.phase, Phase::Finalizing);
+        assert_eq!(s.status.phase, Phase::Finalizing);
         for note in p.release(END_NOTICE_FLOOR) {
             s.apply(&note);
         }
-        assert_eq!(s.phase, Phase::Idle);
+        assert_eq!(s.status.phase, Phase::Idle);
     }
 }

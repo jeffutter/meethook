@@ -113,6 +113,9 @@ pub enum Mode {
     #[default]
     Normal,
     Filter,
+    /// Typing the name of somebody new. Like [`Mode::Filter`] printable keys are text, but Enter
+    /// accepts the text as a new person instead of choosing the highlighted candidate.
+    Name,
 }
 
 /// Which list the movement keys act on.
@@ -216,6 +219,11 @@ pub enum Event {
     /// Answer with the typed text as somebody new. Its own key, never the fallback for
     /// unrecognised text.
     NewPerson,
+    /// Start typing a new person's name: printable keys go to [`Event::Filter`] and Enter sends
+    /// [`Event::NewPerson`]. Keeps any text already typed into the filter.
+    EnterName,
+    /// Abandon the name being typed: clears the text and returns to normal mode.
+    CancelName,
     /// Move the selected transcript line, which is also the row the pane scrolls to: one index,
     /// not a cursor and an offset.
     SnippetUp,
@@ -1055,6 +1063,15 @@ impl Screen {
                 self.focus = Focus::Candidates;
             }
             Event::LeaveFilter => self.mode = Mode::Normal,
+            Event::EnterName => {
+                self.mode = Mode::Name;
+                self.focus = Focus::Candidates;
+            }
+            Event::CancelName => {
+                self.mode = Mode::Normal;
+                self.filter.clear();
+                self.candidate = 0;
+            }
             Event::FocusNext | Event::FocusPrev => {
                 self.focus = match self.focus {
                     Focus::Voices => Focus::Candidates,

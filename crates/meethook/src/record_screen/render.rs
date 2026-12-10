@@ -15,15 +15,16 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 
 use super::keys::Keys;
-use super::state::{EditingField, Phase, State};
+use super::state::{EditingField, State};
 use crate::record::{
     MEETING_CLEARED_CLAUSE, NO_ROSTER, meeting_clause_line, meeting_cleared_line, mic_line,
     session_id_line, speaker_line,
 };
-use crate::tui_kit::{HelpOverlay, footer_height, render_footer};
+use crate::record_status::{Phase, format_elapsed};
+use crate::tui_kit::{HelpOverlay, Theme, bordered_pane, footer_height, render_footer};
 use meethook_session::AttendeeStatus;
 
 /// Places the record frame for one draw.
@@ -50,10 +51,11 @@ pub fn draw(
     // The trouble pane reserves room only when there is trouble: a clean run never pays for a
     // pane it will not fill, capped so a run with repeated failures still leaves room for the
     // rest of the frame.
-    let trouble_height = if state.trouble.is_empty() {
+    let trouble_height = if state.status.trouble.is_empty() {
         0
     } else {
         state
+            .status
             .trouble
             .len()
             .saturating_add(2)
@@ -65,6 +67,7 @@ pub fn draw(
     // terminal gets a taller footer and the body gives the rows back instead of the hints being
     // clipped. It never takes the rows the header, three body rows and the sessions line need.
     let theme = &keys.theme;
+    let dot = theme.dot();
     let hints = keys.hints(state);
     let key_rows = footer_height(&hints, whole.width, theme).min(whole.height.saturating_sub(5));
     let [header, body, key_area, footer] = Layout::default()
@@ -82,8 +85,8 @@ pub fn draw(
             Span::raw("meethook record").bold(),
             Span::raw("  ").dim(),
             Span::raw(format!(
-                "· {} · {}",
-                state.phase.word(),
+                "{dot} {} {dot} {}",
+                state.status.phase.word(),
                 Keys::context_name(state)
             ))
             .dim(),
@@ -91,7 +94,7 @@ pub fn draw(
         header,
     );
 
-    let mut body_lines: Vec<Line> = vec![status_line(state, elapsed)];
+    let mut body_lines: Vec<Line> = vec![status_line(state, elapsed, theme)];
 
     // Directly under the status line and above the session id, so it reads as being about
     // that session. One composed block, one styled row per line.
@@ -99,11 +102,11 @@ pub fn draw(
         body_lines.extend(
             block
                 .lines()
-                .map(|l| Line::from(Span::raw(l.to_owned()).yellow())),
+                .map(|l| Line::from(Span::styled(l.to_owned(), theme.warn()))),
         );
     }
 
-    if let Some(session) = &state.session {
+    if let Some(session) = &state.status.session {
         body_lines.push(Line::from(Span::raw(session_id_line(&session.id))).bold());
         body_lines.push(Line::from(Span::raw(format!("  {}", session.dir)).dim()));
         body_lines.push(Line::from(Span::raw(mic_line(
@@ -115,24 +118,24 @@ pub fn draw(
         // clause: the settled pick first -- its fit is Confirmed by construction, so the
         // clause reads plainly and the marker says how it got there -- else the automatic
         // guess through the composer, so a weak fit shows its caveat verbatim.
-        if state.cleared {
+        if state.status.cleared {
             body_lines.push(Line::from(Span::raw(meeting_cleared_line())));
-        } else if let Some(settled) = &state.settled {
+        } else if let Some(settled) = &state.status.settled {
             body_lines.push(Line::from(Span::raw(format!(
                 "  meeting   {}  (by hand)",
                 settled.clause()
             ))));
-        } else if let Some(guess) = &state.guess {
+        } else if let Some(guess) = &state.status.guess {
             body_lines.push(Line::from(Span::raw(meeting_clause_line(guess))));
         }
     }
 
-    if let Some(last) = &state.last {
+    if let Some(last) = &state.status.last {
         let mut spans = vec![Span::raw(format!("recorded {}", last.id)).dim()];
         if let Some(meeting) = &last.meeting {
-            spans.push(Span::raw(format!("  · {}", meeting.clause())).dim());
+            spans.push(Span::raw(format!("  {dot} {}", meeting.clause())).dim());
         } else if last.cleared {
-            spans.push(Span::raw(format!("  · meeting {MEETING_CLEARED_CLAUSE}")).dim());
+            spans.push(Span::raw(format!("  {dot} meeting {MEETING_CLEARED_CLAUSE}")).dim());
         }
         body_lines.push(Line::from(spans));
     }
@@ -148,6 +151,7 @@ pub fn draw(
     // notes, location or url, so their absence from every frame is a property of the type.
     if state.roster_open {
         body_lines.push(Line::from(Span::raw(" ")));
+        let cursor = theme.text_cursor();
         let roster = state.roster.clone().unwrap_or_default();
         if roster.is_empty() {
             // The degraded view, in the pane's own words: a meeting was found, but its
@@ -155,17 +159,21 @@ pub fn draw(
             body_lines.push(Line::from(Span::raw(NO_ROSTER).dim()));
         } else {
             for (nth, attendee) in roster.iter().enumerate() {
-                let mut spans = vec![Span::raw(format!("{:>2}  ", nth + 1))];
+                let mut spans = vec![Span::raw(format!(
+                    "{}{:>2}  ",
+                    cursor_mark(nth == state.roster_cursor),
+                    nth + 1
+                ))];
                 // While a correction is in progress, the row under the cursor paints what has
-                // been typed so far -- not the committed value -- with a block cursor at the
-                // end, so a typo is visible before Enter writes it into the session. The block
-                // glyph keeps an empty buffer distinguishable from not-editing at all.
+                // been typed so far -- not the committed value -- with a cursor at the
+                // end, so a typo is visible before Enter writes it into the session. The
+                // cursor keeps an empty buffer distinguishable from not-editing at all.
                 let editing_name =
                     nth == state.roster_cursor && state.editing == Some(EditingField::Name);
                 let editing_email =
                     nth == state.roster_cursor && state.editing == Some(EditingField::Email);
                 if editing_name {
-                    spans.push(Span::raw(format!("{}\u{2588}", state.edit_buffer)).underlined());
+                    spans.push(Span::raw(format!("{}{cursor}", state.edit_buffer)).underlined());
                 } else {
                     match &attendee.name {
                         Some(name) => spans.push(Span::raw(name.clone())),
@@ -175,7 +183,7 @@ pub fn draw(
                 // `else if`: while the email is the field under correction, painting the
                 // committed one alongside the buffer would show two values for one column.
                 if editing_email {
-                    spans.push(Span::raw(format!("  {}\u{2588}", state.edit_buffer)).underlined());
+                    spans.push(Span::raw(format!("  {}{cursor}", state.edit_buffer)).underlined());
                 } else if let Some(email) = &attendee.email {
                     spans.push(Span::raw(format!("  {email}")));
                 }
@@ -186,7 +194,7 @@ pub fn draw(
                 body_lines.push(if nth == state.roster_cursor {
                     // The cursor row wins the style, like the selector's: bold even when the
                     // row would otherwise be dimmed.
-                    line.bold()
+                    line.style(theme.selected()).bold()
                 } else if matches!(attendee.status, AttendeeStatus::Declined) {
                     line.dim()
                 } else {
@@ -196,7 +204,7 @@ pub fn draw(
         }
     } else if state.selector_open {
         body_lines.push(Line::from(Span::raw(" ")));
-        if state.offered.is_empty() {
+        if state.status.offered.is_empty() {
             // The degraded view, in the correction command's own words: no grant, empty
             // calendar or unreadable store all land here, and none of them is an error.
             body_lines.push(Line::from(Span::raw(
@@ -204,8 +212,9 @@ pub fn draw(
             )
             .dim()));
         } else {
-            for (nth, offer) in state.offered.iter().enumerate() {
+            for (nth, offer) in state.status.offered.iter().enumerate() {
                 let marker = if state
+                    .status
                     .guess
                     .as_ref()
                     .is_some_and(|guess| guess.event_id == offer.event_id)
@@ -214,41 +223,50 @@ pub fn draw(
                 } else {
                     ""
                 };
-                let line = format!("{:>2}  {}{marker}", nth + 1, offer.line());
-                body_lines.push(if nth == state.cursor {
-                    Line::from(Span::raw(line).bold())
+                let at_cursor = nth == state.cursor;
+                let line = Line::from(format!(
+                    "{}{:>2}  {}{marker}",
+                    cursor_mark(at_cursor),
+                    nth + 1,
+                    offer.line()
+                ));
+                body_lines.push(if at_cursor {
+                    line.style(theme.selected()).bold()
                 } else {
-                    Line::from(Span::raw(line))
+                    line
                 });
             }
         }
-    } else if let Some(notice) = &state.notice {
+    } else if let Some(notice) = &state.status.notice {
         body_lines.push(Line::from(Span::raw(" ")));
         body_lines.push(Line::from(Span::raw(notice.clone())));
     }
 
+    // Wrapped untrimmed: the rows' leading spaces are what keep them aligned with the one that
+    // carries the cursor mark.
     if trouble_height > 0 {
         let [main, trouble] = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Min(3), Constraint::Length(trouble_height)])
             .areas(body);
-        frame.render_widget(Paragraph::new(body_lines).wrap(Wrap { trim: true }), main);
+        frame.render_widget(Paragraph::new(body_lines).wrap(Wrap { trim: false }), main);
 
         // Each stashed note arrives composed, trailing newline included; the pane supplies its
         // own line breaks.
         let lines: Vec<Line> = state
+            .status
             .trouble
             .iter()
             .map(|t| Line::from(t.trim_end().to_string()))
             .collect();
         frame.render_widget(
             Paragraph::new(lines)
-                .block(Block::default().borders(Borders::ALL).title(" trouble "))
+                .block(bordered_pane(" trouble ", false, theme))
                 .wrap(Wrap { trim: true }),
             trouble,
         );
     } else {
-        frame.render_widget(Paragraph::new(body_lines).wrap(Wrap { trim: true }), body);
+        frame.render_widget(Paragraph::new(body_lines).wrap(Wrap { trim: false }), body);
     }
 
     frame.render_widget(
@@ -270,38 +288,31 @@ pub fn draw(
     }
 }
 
+/// What leads a row of a list: the mark the enroll frame's lists use for the row under the cursor.
+fn cursor_mark(at_cursor: bool) -> &'static str {
+    if at_cursor { "> " } else { "  " }
+}
+
 /// The first line of the body: what the run is doing right now, and since when if it is
 /// recording.
-fn status_line(state: &State, elapsed: Option<Duration>) -> Line<'_> {
-    match state.phase {
+fn status_line(state: &State, elapsed: Option<Duration>, theme: &Theme) -> Line<'static> {
+    match state.status.phase {
         Phase::Idle => Line::from(Span::raw("watching for the next call").dim()),
         Phase::Beginning => Line::from(Span::raw("opening a session").dim()),
         Phase::Recording => {
-            let mut spans = vec![Span::raw("● recording").green().bold()];
+            let mut spans = vec![Span::styled(
+                format!("{} recording", theme.bullet()),
+                theme.ok(),
+            )];
             if let Some(elapsed) = elapsed {
                 spans.push(Span::raw(format!("  {}", format_elapsed(elapsed))).dim());
             }
-            if let Some(session) = &state.session {
-                spans.push(Span::raw(format!("  ·  {}", session.id)).dim());
+            if let Some(session) = &state.status.session {
+                spans.push(Span::raw(format!("  {}  {}", theme.dot(), session.id)).dim());
             }
             Line::from(spans)
         }
-        Phase::Finalizing => Line::from(Span::raw("finalizing the session").yellow()),
-    }
-}
-
-/// `mm:ss` under an hour, `h:mm:ss` beyond it: a meeting-length clock, not a stopwatch.
-fn format_elapsed(elapsed: Duration) -> String {
-    let secs = elapsed.as_secs();
-    if secs >= 3600 {
-        format!(
-            "{:01}:{:02}:{:02}",
-            secs / 3600,
-            (secs % 3600) / 60,
-            secs % 60
-        )
-    } else {
-        format!("{:02}:{:02}", secs / 60, secs % 60)
+        Phase::Finalizing => Line::from(Span::styled("finalizing the session", theme.warn())),
     }
 }
 
@@ -309,7 +320,7 @@ fn format_elapsed(elapsed: Duration) -> String {
 mod tests {
     use super::*;
     use crate::record::{Note, STOPPING, WATCHING};
-    use crate::tui_kit::{HelpOverlay, Theme};
+    use crate::tui_kit::testing::{ASCII, check_themes, rows};
     use meethook_enroll::{MeetingLabel, MeetingOffer};
     use meethook_session::{Attendee, AttendeeStatus, Meeting, MeetingFit, SessionId};
     use ratatui::Terminal;
@@ -533,7 +544,7 @@ mod tests {
         // No session is recording, so the meeting keys are not advertised: a key that cannot
         // work in the current context is not offered. The hand stop goes the same way -- there is
         // no live session for it to end.
-        assert!(!painted.contains("choose a meeting"), "{painted}");
+        assert!(!painted.contains("[Enter] meeting list"), "{painted}");
         assert!(!painted.contains("end this session"), "{painted}");
     }
 
@@ -758,14 +769,6 @@ mod tests {
         assert!(painted.contains("watching"), "{painted}");
     }
 
-    /// The clock formats as a meeting length, not a stopwatch.
-    #[test]
-    fn the_clock_reads_as_a_meeting_length() {
-        assert_eq!(format_elapsed(Duration::from_secs(5)), "00:05");
-        assert_eq!(format_elapsed(Duration::from_secs(3600)), "1:00:00");
-        assert_eq!(format_elapsed(Duration::from_secs(3661)), "1:01:01");
-    }
-
     /// The scoped invariant on the finished-session surface: the roster pane is dead here
     /// (`clear_meeting_pane` runs on `Recorded`), so attendee names are absent -- and the
     /// invite content is absent from every frame, always, because the note crosses as a
@@ -860,7 +863,7 @@ mod tests {
             painted.contains("began after this meeting had"),
             "the weak fit's caveat is missing: {painted}"
         );
-        assert!(painted.contains("[Enter] choose a meeting"), "{painted}");
+        assert!(painted.contains("[Enter] meeting list"), "{painted}");
     }
 
     /// A settled pick supersedes the guess wherever the frame states the meeting: the clause
@@ -1097,12 +1100,10 @@ mod tests {
     }
 
     /// The row under the cursor in a highlighted read-out: the attendee number pins it, since
-    /// the header and session lines are bold too. The number reads bare -- ratatui skips
-    /// leading spaces when it sets a span, so the row's `{number:>2}` pad never reaches the
-    /// buffer.
+    /// the header and session lines are bold too.
     fn cursor_row(rows: &[(String, bool)]) -> &(String, bool) {
         rows.iter()
-            .find(|(text, _)| text.starts_with("1  "))
+            .find(|(text, _)| text.starts_with(">  1  "))
             .unwrap_or_else(|| panic!("the first attendee is listed: {rows:?}"))
     }
 
@@ -1119,7 +1120,7 @@ mod tests {
         let row = cursor_row(&rows);
         assert!(row.1, "the cursor row is highlighted: {rows:?}");
         assert!(
-            row.0.contains("Xy\u{2588}"),
+            row.0.contains("Xy_"),
             "the typed characters appear on screen as they are fed: {rows:?}"
         );
         assert!(
@@ -1144,7 +1145,7 @@ mod tests {
         );
     }
 
-    /// An empty buffer is not invisible: the block cursor marks the field as open even
+    /// An empty buffer is not invisible: the cursor marks the field as open even
     /// before the first character is fed.
     #[test]
     fn an_empty_edit_buffer_still_shows_a_cursor() {
@@ -1154,7 +1155,7 @@ mod tests {
         let rows = rows_highlighted(80, 24, &state, None);
         let row = cursor_row(&rows);
         assert!(
-            row.0.contains('\u{2588}'),
+            row.0.contains('_'),
             "an empty buffer still paints a visible marker: {rows:?}"
         );
         assert!(
@@ -1174,7 +1175,7 @@ mod tests {
         let rows = rows_highlighted(80, 24, &state, None);
         let row = cursor_row(&rows);
         assert!(
-            row.0.contains("x\u{2588}"),
+            row.0.contains("x_"),
             "the typed email appears with the cursor: {rows:?}"
         );
         assert!(
@@ -1313,7 +1314,7 @@ mod tests {
         );
         assert!(rows.contains("meeting   none (cleared by hand)"), "{rows}");
         assert!(!rows.contains("Standup"), "{rows}");
-        assert!(rows.contains("[Enter] choose a meeting"), "{rows}");
+        assert!(rows.contains("[Enter] meeting list"), "{rows}");
 
         let mut idle = State::default();
         idle.apply(&Note::Watching);
@@ -1323,5 +1324,176 @@ mod tests {
         editing.begin_edit(EditingField::Name);
         let rows = painted(80, 24, &editing, None).join("\n");
         assert!(!rows.contains("clear meeting"), "{rows}");
+    }
+
+    /// One frame under a chosen theme, with everything `draw` takes.
+    fn themed(
+        theme: Theme,
+        state: &State,
+        help: bool,
+        elapsed: Option<Duration>,
+        overrun: Option<&str>,
+    ) -> ratatui::buffer::Buffer {
+        let mut help = help.then(HelpOverlay::default);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test backend");
+        terminal
+            .draw(|frame| {
+                draw(
+                    frame,
+                    state,
+                    &Keys::new(theme),
+                    help.as_mut(),
+                    elapsed,
+                    overrun,
+                )
+            })
+            .expect("drawing into a buffer cannot fail");
+        terminal.backend().buffer().clone()
+    }
+
+    /// A recording session with two offers, one of them the guess.
+    fn offered_state() -> State {
+        let guess = meeting_of("EVENT-A", "Standup", MeetingFit::Started);
+        let other = meeting_of("EVENT-B", "Planning", MeetingFit::Unknown);
+        let mut state = State::default();
+        state.apply(&started(40));
+        state.apply(&Note::MeetingOffered {
+            offered: vec![MeetingOffer::from(&guess), MeetingOffer::from(&other)],
+            guess: Some(MeetingLabel::from(&guess)),
+        });
+        state
+    }
+
+    /// The overrun notice, as the shell composes it.
+    fn overrun_block() -> String {
+        crate::record::overrun_lines(
+            "Standup",
+            Duration::from_secs(720),
+            &[crate::record::MicHolderText {
+                identity: "pid=9 exe=/bin/hold".to_owned(),
+                not_counted_because: None,
+            }],
+            None,
+        )
+    }
+
+    /// Every state the frame can be in, under every theme: no renderer names a colour or a
+    /// glyph of its own.
+    #[test]
+    fn every_state_obeys_no_color_and_a_non_utf8_locale() {
+        let mut idle = State::default();
+        idle.apply(&Note::Watching);
+        let mut last = State::default();
+        last.apply(&started(41));
+        last.apply(&Note::Recorded {
+            id: SessionId::parse("20260809-054100").unwrap(),
+            mic_secs: 7.5,
+            speaker_secs: 7.5,
+            dir: "/tmp/meethook/sessions/20260809-054100".into(),
+            meeting: Some(MeetingLabel::from(&secret_meeting())),
+            cleared: false,
+        });
+        let mut selector = offered_state();
+        selector.open_selector();
+        let mut editing = roster_state();
+        editing.begin_edit(EditingField::Name);
+        editing.feed_edit('X');
+        let mut trouble = offered_state();
+        trouble.apply(&Note::BeginFailed("could not open the input".to_string()));
+        let mut finalizing = offered_state();
+        finalizing.apply(&Note::Stopping);
+
+        let clock = Some(Duration::from_secs(125));
+        let block = overrun_block();
+        for (name, state, help, elapsed, overrun) in [
+            ("idle", &idle, false, None, None),
+            (
+                "recording",
+                &offered_state(),
+                false,
+                clock,
+                Some(block.as_str()),
+            ),
+            ("last recorded", &last, false, None, None),
+            ("selector", &selector, false, clock, None),
+            ("roster", &roster_state(), false, clock, None),
+            ("editing", &editing, false, clock, None),
+            ("trouble", &trouble, false, clock, None),
+            ("finalizing", &finalizing, false, None, None),
+            ("help", &offered_state(), true, clock, None),
+        ] {
+            check_themes(name, |theme| themed(theme, state, help, elapsed, overrun));
+        }
+    }
+
+    /// The whole frame, exactly, where colour and Unicode are both off: the two halves that
+    /// carry glyphs of their own, the overrun notice and a list with a trouble pane.
+    #[test]
+    fn the_ascii_frame_is_exactly_this() {
+        let clock = Some(Duration::from_secs(125));
+        let block = overrun_block();
+        let buffer = themed(ASCII, &offered_state(), false, clock, Some(&block));
+        assert_eq!(
+            rows(&buffer),
+            [
+                "meethook record  - recording - overview",
+                "* recording  02:05  -  20260809-054000",
+                "Recording has run 12m past the end of \"Standup\" and will not stop on its own.",
+                "  holding   pid=9 exe=/bin/hold",
+                "Session 20260809-054000",
+                "  /tmp/meethook/sessions/20260809-054000",
+                "  mic       48000 Hz, 1 channel(s) reported by the input device",
+                "  speaker   44100 Hz",
+                "  meeting   Standup",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "[^C] stop and exit | [Enter] meeting list | [c] clear meeting",
+                "[s] end this session | [?] help",
+                "sessions  /tmp/meethook-test/sessions",
+            ]
+        );
+
+        // The roster rather than the selector: an offer's row states its time in local time.
+        let mut state = roster_state();
+        state.apply(&Note::BeginFailed("could not open the input".to_string()));
+        assert_eq!(
+            rows(&themed(ASCII, &state, false, clock, None)),
+            [
+                "meethook record  - recording - roster",
+                "* recording  02:05  -  20260809-051800",
+                "Session 20260809-051800",
+                "  /tmp/meethook/sessions/20260809-051800",
+                "  mic       48000 Hz, 1 channel(s) reported by the input device",
+                "  speaker   44100 Hz",
+                "  meeting   Incident review  (unverified: this session was recorded before",
+                "meethook scored the match)",
+                "",
+                ">  1  Alan Turing  alan@example.com",
+                "   2  Grace Hopper  grace@example.com  (you)",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "+ trouble ---------------------------------------------------------------------+",
+                "|could not open the input                                                      |",
+                "+------------------------------------------------------------------------------+",
+                "[^C] stop and exit | [j] down | [k] up | [x] remove | [n] name | [e] email",
+                "[Esc] back | [s] end this session | [?] help",
+                "sessions  /tmp/meethook-test/sessions",
+            ]
+        );
     }
 }

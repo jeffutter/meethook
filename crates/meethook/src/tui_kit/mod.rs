@@ -12,6 +12,8 @@
 
 mod help;
 mod keymap;
+#[cfg(test)]
+pub(crate) mod testing;
 mod theme;
 mod widgets;
 
