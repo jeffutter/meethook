@@ -308,13 +308,13 @@ fn table() -> Vec<Binding<Action>> {
 /// Whether `binding` is true of this state right now. A disabled binding is neither dispatched
 /// nor advertised, so the footer never offers a key that would do nothing.
 fn live(state: &State, binding: &Binding<Action>) -> bool {
-    use super::state::Phase;
+    use crate::record_status::Phase;
     let roster_rows = state.roster.as_ref().is_some_and(|r| !r.is_empty());
     match binding.action {
-        Action::StopSession => state.can_stop_session() && state.editing.is_none(),
-        Action::ClearMeeting => state.can_clear_meeting(),
-        Action::OpenSelector => state.phase == Phase::Recording,
-        Action::OpenRoster => state.phase == Phase::Recording && state.roster.is_some(),
+        Action::StopSession => state.status.can_stop_session() && state.editing.is_none(),
+        Action::ClearMeeting => state.status.can_clear_meeting(),
+        Action::OpenSelector => state.status.phase == Phase::Recording,
+        Action::OpenRoster => state.status.phase == Phase::Recording && state.roster.is_some(),
         Action::RemoveAttendee | Action::EditName | Action::EditEmail => roster_rows,
         _ => true,
     }

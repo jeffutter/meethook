@@ -7,8 +7,8 @@
 
 // The channel types exist only where the record loop does: on Linux production builds the
 // loop is excluded by its `any(macos, test)` gate, and an import nothing names is a warning.
-// The bare `mpsc` path is narrower still -- its one production use is inside `record`, which
-// is macOS-only, so even the test build leaves it unused off macOS.
+// The bare `mpsc` path is narrower still -- its production uses are `record` and `listen`, which
+// are macOS-only, so even the test build leaves it unused off macOS.
 #[cfg(target_os = "macos")]
 use std::sync::mpsc;
 #[cfg(any(target_os = "macos", test))]
@@ -42,10 +42,9 @@ use anyhow::Context;
 use anyhow::Result;
 #[cfg(any(target_os = "macos", test))]
 use meethook_enroll::{MeetingLabel, MeetingOffer};
-// The single-instance guard is taken by `record` alone; `refusal` below names its holder in a
-// message and so compiles for tests everywhere, while the guard itself is only ever held by the
-// macOS command.
-#[cfg(target_os = "macos")]
+// The single-instance guard is taken by `with_record_lock` alone, which needs no microphone and
+// so compiles for tests everywhere, like the `refusal` that names a holder it lost to.
+#[cfg(any(target_os = "macos", test))]
 use anyhow::bail;
 #[cfg(any(target_os = "macos", test))]
 use meethook_session::Holder;
@@ -53,7 +52,7 @@ use meethook_session::Holder;
 use meethook_session::Paths;
 #[cfg(any(target_os = "macos", test))]
 use meethook_session::SessionId;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use meethook_session::{Acquisition, RecordLock};
 #[cfg(any(target_os = "macos", test))]
 use meethook_session::{AppIdentities, Attendee, HandLabel, Meeting, MeetingFit, RosterEdit};
@@ -1045,13 +1044,112 @@ impl Capture for SessionCapture<'_> {
     }
 }
 
-/// Records every call until the process is interrupted.
+/// Runs `body` as the only recorder of this data directory, and releases that claim when it
+/// returns, whichever way it returns.
+///
+/// The claim is per run rather than per process: a process that stops listening and starts again
+/// takes it again, and in between anyone else may.
+///
+/// `body` is meant to include `preflight`. Taking the lock before that is the one place this
+/// module knowingly cuts across the property `Recorder::new` advertises -- see the scoping note
+/// there -- and it is worth the exception:
+///
+/// - A TCC prompt can sit out its 120-second timeout (`preflight::PROMPT_TIMEOUT`) on a run
+///   that was never going to record, and a refusal that arrives afterwards cost the user two
+///   minutes and a dialog for nothing.
+/// - Refusing on a clean terminal beats refusing from inside the full-screen frame, or into
+///   a pipe that has already swallowed the reason.
+/// - It is the only ordering under which a second instance can be tested at all without a
+///   microphone and a granted TCC database behind it.
+///
+/// What it costs is a zero-byte file under `<root>` before permissions were checked, which is
+/// not the thing that invariant protects: no session directory and no half-written audio reaches
+/// disk either way.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn with_record_lock<T>(paths: &Paths, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    // Named, never `_`: releasing is dropping it, and a bare underscore would drop it here.
+    let _lock = match RecordLock::acquire(paths)? {
+        Acquisition::Held(lock) => lock,
+        Acquisition::Taken(holder) => bail!("{}", refusal(paths, &holder)),
+    };
+    body()
+}
+
+/// Records every call until the process is interrupted: the `record` command.
 ///
 /// The two required permissions are checked first and separately, so a missing TCC grant costs
 /// the user an error message rather than a silently unrecorded meeting. Calendar access is
 /// asked for immediately afterwards and is *not* required: it only decides whether a session
 /// can be named after the meeting it was recorded during, so a refusal prints guidance and the
 /// recorder carries on.
+///
+/// Once per process, because `ctrlc` installs one handler per process. What belongs to the
+/// command -- that handler, and the terminal -- stays here; the run itself is [`listen`], which
+/// a process may start as often as it likes.
+#[cfg(target_os = "macos")]
+pub fn record(paths: &Paths, plain: bool) -> Result<()> {
+    // Decided first, before `preflight` and before anything session-specific: a driven run
+    // must never open the interface even when it aborts in preflight, so the decision cannot
+    // wait for the first line the run would print.
+    let presenter = presenter(plain, Tty::current());
+
+    with_record_lock(paths, || {
+        let authorized = preflight()?;
+        let recorder = Recorder::new(authorized)?;
+
+        let (tx, rx) = mpsc::channel::<Event>();
+
+        // The screen sink takes a clone of the sender because raw mode means no SIGINT arrives
+        // and the frame thread has to deliver Ctrl-C itself through the channel; the original
+        // stays with the ctrlc handler below, which remains the plain-mode path and the
+        // out-of-band fallback. A single Receiver either way: cloning Senders does not split
+        // the stream.
+        let mut sink = match presenter {
+            Presenter::Lines => Sink::Lines(Plain::new()),
+            Presenter::Screen => {
+                Sink::Screen(crate::record_screen::Screen::new(tx.clone(), paths.clone()))
+            }
+        };
+
+        // After `preflight` on purpose: a run about to abort for a missing microphone grant
+        // must not first ask for an optional one, and the essential prompts should arrive
+        // before it. Before the watcher on purpose too: nothing is being watched, and nothing
+        // can be recorded, while this prompt is up. And before the interrupt handler: with that
+        // installed, a Ctrl-C at the prompt would be queued instead of ending the process.
+        if let Some(problem) = meethook_record::request_calendar_access() {
+            sink.note(Note::CalendarProblem(problem.to_string()));
+        }
+
+        // `ctrlc` runs its handler on a thread of its own rather than in signal context, so the
+        // finalize path is free to allocate and do I/O. The handler itself only signals.
+        let interrupt_tx = tx.clone();
+        ctrlc::set_handler(move || {
+            let _ = interrupt_tx.send(Event::Interrupt);
+        })
+        .context("could not install the interrupt handler")?;
+
+        listen(paths, &recorder, &tx, rx, &mut sink)?;
+
+        // The screen-mode tail, wrapped in a function boundary so the frame structurally cannot
+        // outlive the call: frame down, then the narration flushed to stdout, then any stashed
+        // trouble. Plain mode owes nothing and falls straight through.
+        if let Sink::Screen(screen) = sink {
+            crate::record_screen::close(screen)?;
+        }
+
+        Ok(())
+    })
+}
+
+/// One run: watches the microphone and records every call until [`Event::Interrupt`] arrives on
+/// `rx`.
+///
+/// Restartable: everything it starts ends with it, and it installs nothing process-wide. Each
+/// run wants a channel of its own, so that an event meant for one cannot reach the next. `tx` is
+/// the sending half of `rx`, which the microphone's edges arrive through too.
+///
+/// Call it inside [`with_record_lock`]; it does not take the lock itself, because the permission
+/// checks behind a [`Recorder`] belong inside the lock as well.
 ///
 /// The loop is deliberately forgiving of a failed session: a two-second false start that
 /// produces a silent track prints an error and goes back to watching. Ending a day of
@@ -1060,66 +1158,14 @@ impl Capture for SessionCapture<'_> {
 /// Everything past the setup lives in [`record_loop`], which is where the sequencing is and
 /// where it can be tested without a microphone.
 #[cfg(target_os = "macos")]
-pub fn record(paths: &Paths, plain: bool) -> Result<()> {
-    // Decided first, before `preflight` and before anything session-specific: a driven run
-    // must never open the interface even when it aborts in preflight, so the decision cannot
-    // wait for the first line the run would print.
-    let presenter = presenter(plain, Tty::current());
-
-    // The single-instance guard, taken before `preflight`. That ordering is the one place this
-    // function knowingly cuts across the property `Recorder::new` advertises -- see the scoping
-    // note there -- and it is worth the exception:
-    //
-    // - A TCC prompt can sit out its 120-second timeout (`preflight::PROMPT_TIMEOUT`) on a run
-    //   that was never going to record, and a refusal that arrives afterwards cost the user two
-    //   minutes and a dialog for nothing.
-    // - Refusing on a clean terminal beats refusing from inside the full-screen frame, or into
-    //   a pipe that has already swallowed the reason.
-    // - It is the only ordering under which a second instance can be tested at all without a
-    //   microphone and a granted TCC database behind it.
-    //
-    // What it costs is a zero-byte file under `<root>` before permissions were checked, which
-    // is not the thing that invariant protects: no session directory and no half-written audio
-    // reaches disk either way. Held for the rest of this function, which is the whole life of
-    // the process; releasing is dropping it.
-    let _record_lock = match RecordLock::acquire(paths)? {
-        Acquisition::Held(lock) => lock,
-        Acquisition::Taken(holder) => bail!("{}", refusal(paths, &holder)),
-    };
-
-    let authorized = preflight()?;
-    let recorder = Recorder::new(authorized)?;
-
+pub(crate) fn listen(
+    paths: &Paths,
+    recorder: &Recorder,
+    tx: &mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    sink: &mut dyn Reporter,
+) -> Result<()> {
     let debug = std::env::var_os(ACTIVITY_DEBUG_ENV_VAR).is_some();
-
-    let (tx, rx) = mpsc::channel::<Event>();
-
-    // The screen sink takes a clone of the sender because raw mode means no SIGINT arrives and
-    // the frame thread has to deliver Ctrl-C itself through the channel; the original stays
-    // with the ctrlc handler below, which remains the plain-mode path and the out-of-band
-    // fallback. A single Receiver either way: cloning Senders does not split the stream.
-    let mut sink = match presenter {
-        Presenter::Lines => Sink::Lines(Plain::new()),
-        Presenter::Screen => {
-            Sink::Screen(crate::record_screen::Screen::new(tx.clone(), paths.clone()))
-        }
-    };
-
-    // After `preflight` on purpose: a run about to abort for a missing microphone grant must
-    // not first ask for an optional one, and the essential prompts should arrive before it.
-    // Before the watcher on purpose too: nothing is being watched, and nothing can be
-    // recorded, while this prompt is up.
-    if let Some(problem) = meethook_record::request_calendar_access() {
-        sink.note(Note::CalendarProblem(problem.to_string()));
-    }
-
-    // `ctrlc` runs its handler on a thread of its own rather than in signal context, so the
-    // finalize path below is free to allocate and do I/O. The handler itself only signals.
-    let interrupt_tx = tx.clone();
-    ctrlc::set_handler(move || {
-        let _ = interrupt_tx.send(Event::Interrupt);
-    })
-    .context("could not install the interrupt handler")?;
 
     let activity_tx = tx.clone();
     // Bound to the whole function: dropping the watcher removes its listeners, and a
@@ -1140,7 +1186,7 @@ pub fn record(paths: &Paths, plain: bool) -> Result<()> {
     }
 
     let mut capture = SessionCapture {
-        recorder: &recorder,
+        recorder,
         paths,
         debug,
         running: None,
@@ -1153,21 +1199,14 @@ pub fn record(paths: &Paths, plain: bool) -> Result<()> {
         &jiff::Timestamp::now,
         already_active,
         Timing::LIVE,
-        &mut sink,
+        sink,
     );
-
-    // The screen-mode tail, wrapped in a function boundary so the frame structurally cannot
-    // outlive the call: frame down, then the narration flushed to stdout, then any stashed
-    // trouble. Plain mode owes nothing and falls straight through.
-    if let Sink::Screen(screen) = sink {
-        crate::record_screen::close(screen)?;
-    }
 
     Ok(())
 }
 
 #[cfg(any(target_os = "macos", test))]
-/// Sequences one session per detected call until the process is interrupted.
+/// Sequences one session per detected call until the run is interrupted.
 ///
 /// `recheck` recomputes the activity level from the world, delivering any edge it finds
 /// onto `rx` before returning that level. It is called from three places, for three reasons:
@@ -1732,14 +1771,15 @@ mod tests {
 
     use crate::commands::Tty;
     use meethook_session::{
-        AppIdentities, Holder, Meeting, MeetingFit, Paths, RosterEdit, SessionId,
+        AppIdentities, Holder, LockState, Meeting, MeetingFit, Paths, RecordLock, RosterEdit,
+        SessionId,
     };
 
     use super::{
         Capture, DEVICE_CHANGED, Event, Events, HandLabel, MIC_STALLED, Narration, Note, Offered,
         Outcome, Plain, Presenter, Reporter, Timing, WATCHING, await_end, meeting_clause_line,
         mic_line, presenter, record_loop, recorded_lines, refusal, session_dir_line,
-        session_id_line, speaker_line,
+        session_id_line, speaker_line, with_record_lock,
     };
 
     /// A reporter that records nothing.
@@ -2395,6 +2435,45 @@ mod tests {
         run(&rx, &mut capture, &|| true, false);
 
         assert_eq!(capture.calls, ["start", "finish", "start", "finish"]);
+    }
+
+    /// The menu bar's start and stop: one process runs the whole sequence twice, each run on its
+    /// own channel, and owns the data directory only while it is running.
+    #[test]
+    fn a_second_run_in_the_same_process_records_and_each_run_frees_the_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::new(root.path());
+
+        for _ in 0..2 {
+            let calls = with_record_lock(&paths, || {
+                assert!(matches!(RecordLock::probe(&paths), LockState::Held(_)));
+                let (_tx, rx) = script(vec![
+                    (Duration::ZERO, Event::Started),
+                    (SETTLE, Event::Stopped),
+                    (SETTLE, Event::Interrupt),
+                ]);
+                let mut capture = FakeCapture::default();
+                run(&rx, &mut capture, &|| true, false);
+                Ok(capture.calls)
+            })
+            .unwrap();
+
+            assert_eq!(calls, ["start", "finish"]);
+            assert_eq!(RecordLock::probe(&paths), LockState::Free);
+        }
+    }
+
+    /// A run that fails to start -- a missing grant, say -- must not keep the next one out.
+    #[test]
+    fn a_run_that_fails_frees_the_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::new(root.path());
+
+        let failed: super::Result<()> =
+            with_record_lock(&paths, || anyhow::bail!("deliberate failure"));
+
+        assert!(failed.is_err());
+        assert_eq!(RecordLock::probe(&paths), LockState::Free);
     }
 
     /// A device-state blip shorter than the grace period is one session, not two -- the same

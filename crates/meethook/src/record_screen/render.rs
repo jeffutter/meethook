@@ -18,11 +18,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use super::keys::Keys;
-use super::state::{EditingField, Phase, State};
+use super::state::{EditingField, State};
 use crate::record::{
     MEETING_CLEARED_CLAUSE, NO_ROSTER, meeting_clause_line, meeting_cleared_line, mic_line,
     session_id_line, speaker_line,
 };
+use crate::record_status::Phase;
 use crate::tui_kit::{HelpOverlay, footer_height, render_footer};
 use meethook_session::AttendeeStatus;
 
@@ -50,10 +51,11 @@ pub fn draw(
     // The trouble pane reserves room only when there is trouble: a clean run never pays for a
     // pane it will not fill, capped so a run with repeated failures still leaves room for the
     // rest of the frame.
-    let trouble_height = if state.trouble.is_empty() {
+    let trouble_height = if state.status.trouble.is_empty() {
         0
     } else {
         state
+            .status
             .trouble
             .len()
             .saturating_add(2)
@@ -83,7 +85,7 @@ pub fn draw(
             Span::raw("  ").dim(),
             Span::raw(format!(
                 "· {} · {}",
-                state.phase.word(),
+                state.status.phase.word(),
                 Keys::context_name(state)
             ))
             .dim(),
@@ -103,7 +105,7 @@ pub fn draw(
         );
     }
 
-    if let Some(session) = &state.session {
+    if let Some(session) = &state.status.session {
         body_lines.push(Line::from(Span::raw(session_id_line(&session.id))).bold());
         body_lines.push(Line::from(Span::raw(format!("  {}", session.dir)).dim()));
         body_lines.push(Line::from(Span::raw(mic_line(
@@ -115,19 +117,19 @@ pub fn draw(
         // clause: the settled pick first -- its fit is Confirmed by construction, so the
         // clause reads plainly and the marker says how it got there -- else the automatic
         // guess through the composer, so a weak fit shows its caveat verbatim.
-        if state.cleared {
+        if state.status.cleared {
             body_lines.push(Line::from(Span::raw(meeting_cleared_line())));
-        } else if let Some(settled) = &state.settled {
+        } else if let Some(settled) = &state.status.settled {
             body_lines.push(Line::from(Span::raw(format!(
                 "  meeting   {}  (by hand)",
                 settled.clause()
             ))));
-        } else if let Some(guess) = &state.guess {
+        } else if let Some(guess) = &state.status.guess {
             body_lines.push(Line::from(Span::raw(meeting_clause_line(guess))));
         }
     }
 
-    if let Some(last) = &state.last {
+    if let Some(last) = &state.status.last {
         let mut spans = vec![Span::raw(format!("recorded {}", last.id)).dim()];
         if let Some(meeting) = &last.meeting {
             spans.push(Span::raw(format!("  · {}", meeting.clause())).dim());
@@ -196,7 +198,7 @@ pub fn draw(
         }
     } else if state.selector_open {
         body_lines.push(Line::from(Span::raw(" ")));
-        if state.offered.is_empty() {
+        if state.status.offered.is_empty() {
             // The degraded view, in the correction command's own words: no grant, empty
             // calendar or unreadable store all land here, and none of them is an error.
             body_lines.push(Line::from(Span::raw(
@@ -204,8 +206,9 @@ pub fn draw(
             )
             .dim()));
         } else {
-            for (nth, offer) in state.offered.iter().enumerate() {
+            for (nth, offer) in state.status.offered.iter().enumerate() {
                 let marker = if state
+                    .status
                     .guess
                     .as_ref()
                     .is_some_and(|guess| guess.event_id == offer.event_id)
@@ -222,7 +225,7 @@ pub fn draw(
                 });
             }
         }
-    } else if let Some(notice) = &state.notice {
+    } else if let Some(notice) = &state.status.notice {
         body_lines.push(Line::from(Span::raw(" ")));
         body_lines.push(Line::from(Span::raw(notice.clone())));
     }
@@ -237,6 +240,7 @@ pub fn draw(
         // Each stashed note arrives composed, trailing newline included; the pane supplies its
         // own line breaks.
         let lines: Vec<Line> = state
+            .status
             .trouble
             .iter()
             .map(|t| Line::from(t.trim_end().to_string()))
@@ -273,7 +277,7 @@ pub fn draw(
 /// The first line of the body: what the run is doing right now, and since when if it is
 /// recording.
 fn status_line(state: &State, elapsed: Option<Duration>) -> Line<'_> {
-    match state.phase {
+    match state.status.phase {
         Phase::Idle => Line::from(Span::raw("watching for the next call").dim()),
         Phase::Beginning => Line::from(Span::raw("opening a session").dim()),
         Phase::Recording => {
@@ -281,7 +285,7 @@ fn status_line(state: &State, elapsed: Option<Duration>) -> Line<'_> {
             if let Some(elapsed) = elapsed {
                 spans.push(Span::raw(format!("  {}", format_elapsed(elapsed))).dim());
             }
-            if let Some(session) = &state.session {
+            if let Some(session) = &state.status.session {
                 spans.push(Span::raw(format!("  ·  {}", session.id)).dim());
             }
             Line::from(spans)

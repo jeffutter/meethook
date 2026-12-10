@@ -68,13 +68,15 @@ use ratatui::crossterm::event::{poll, read};
 #[cfg(target_os = "macos")]
 use crate::record::{Event, Narration, Note, Reporter};
 #[cfg(target_os = "macos")]
+use crate::record_status::Phase;
+#[cfg(target_os = "macos")]
 use crate::tui_kit::{HelpOutcome, HelpOverlay, Theme};
 #[cfg(target_os = "macos")]
 use keys::{Action, Keys};
 #[cfg(target_os = "macos")]
 use pacing::NotePacer;
 #[cfg(target_os = "macos")]
-use state::{EditingField, Phase, State};
+use state::{EditingField, State};
 
 /// How often the frame wakes when nothing else is waiting on it.
 ///
@@ -177,7 +179,7 @@ fn settle(
             if !narration.is_empty() {
                 out.say(&narration);
             }
-            for line in &state.trouble {
+            for line in &state.status.trouble {
                 err.say(line);
             }
         }
@@ -381,7 +383,7 @@ fn run(
                                         // recording is dropped by the loop's idle arm as well, so
                                         // the frame gate saves the channel an event rather than
                                         // preventing a fault.
-                                        if state.can_stop_session() {
+                                        if state.status.can_stop_session() {
                                             let _ = tx.send(Event::StopSession);
                                         }
                                     }
@@ -391,7 +393,7 @@ fn run(
                                         // the run drops never reads as one. Gated on a live
                                         // session only -- not on offers or a guess, since it must
                                         // work with an empty selector and no calendar.
-                                        if state.can_clear_meeting() {
+                                        if state.status.can_clear_meeting() {
                                             let _ = tx.send(Event::MeetingCleared);
                                         }
                                     }
@@ -428,7 +430,7 @@ fn run(
             state.apply(note);
         }
 
-        *recording_since = match state.phase {
+        *recording_since = match state.status.phase {
             Phase::Recording => Some(*recording_since.get_or_insert(Instant::now())),
             _ => None,
         };
@@ -436,7 +438,7 @@ fn run(
         // Recomposed on every draw from the held inputs, so the figure ticks with the clock
         // while the plain run prints snapshots: same composer, different cadence. The frame
         // leaves the stop advice off because its footer already carries the keys.
-        let overrun = match (state.phase, &state.overrun) {
+        let overrun = match (state.status.phase, &state.status.overrun) {
             (Phase::Recording, Some(view)) => meethook_session::overrun_past(
                 view.end,
                 jiff::Timestamp::now(),
@@ -446,7 +448,7 @@ fn run(
             _ => None,
         };
 
-        if *dirty || got_note || state.phase == Phase::Recording {
+        if *dirty || got_note || state.status.phase == Phase::Recording {
             term.draw(|f| {
                 render::draw(f, state, &keys, help.as_mut(), elapsed, overrun.as_deref())
             })?;

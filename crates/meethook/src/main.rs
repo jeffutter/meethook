@@ -15,6 +15,9 @@ mod record;
 // exactly what the platform-neutral test suite exercises.
 #[cfg(any(target_os = "macos", test))]
 mod record_screen;
+// Folded from the same notes as the frame, and gated with it.
+#[cfg(any(target_os = "macos", test))]
+mod record_status;
 mod screen;
 mod tui_kit;
 
