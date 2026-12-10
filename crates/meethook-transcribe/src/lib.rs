@@ -100,7 +100,7 @@ pub use nemotron_mel::NemotronMel;
 pub use nemotron_stream::{SpeakerStep, speaker_probabilities};
 pub use nemotron_turns::{SlotTurn, slot_turns};
 pub use onnx::{Loaded, open_session};
-pub use progress::{Download, note};
+pub use progress::{Download, emit, exit_when_stdin_closes, json_events, note, set_json_events};
 pub use reference_policies::{
     ArmReport, ClosedSet, Misattribution, PolicyItem, PolicyReport, PolicySweep, PolicyVerdict,
     ReferencePolicy, policy_references, policy_sweep,
@@ -506,6 +506,9 @@ pub fn run_batch(
     for id in requested {
         if !discovered.iter().any(|session| &session.id == id) {
             writeln!(out, "{id}  not found")?;
+            progress::emit(serde_json::json!({
+                "event": "session_failed", "id": id.to_string(), "error": "not found",
+            }));
             report.failed += 1;
         }
     }
@@ -542,6 +545,9 @@ pub fn run_batch(
                     session.id,
                     unfinished_now(paths, &session.paths).brief()
                 )?;
+                progress::emit(serde_json::json!({
+                    "event": "session_skipped", "id": session.id.to_string(), "reason": "unfinished",
+                }));
                 report.skipped += 1;
             }
             Classification::Transcribed if !force => {
@@ -567,6 +573,11 @@ pub fn run_batch(
                         session.id
                     )?,
                 }
+                progress::emit(serde_json::json!({
+                    "event": "session_skipped",
+                    "id": session.id.to_string(),
+                    "reason": "already transcribed",
+                }));
                 report.skipped += 1;
             }
             _ => work.push(session),
@@ -602,11 +613,17 @@ pub fn run_batch(
         ) {
             Ok(turns) => {
                 writeln!(out, "{}  {turns} turn(s)", session.id)?;
+                progress::emit(serde_json::json!({
+                    "event": "session_finished", "id": session.id.to_string(), "turns": turns,
+                }));
                 report.transcribed += 1;
             }
             // One unreadable session must not cost the user the rest of the batch.
             Err(e) => {
                 writeln!(out, "{}  failed: {e}", session.id)?;
+                progress::emit(serde_json::json!({
+                    "event": "session_failed", "id": session.id.to_string(), "error": e.to_string(),
+                }));
                 report.failed += 1;
             }
         }

@@ -45,6 +45,41 @@ pub fn transcribe(
     template: Option<&Path>,
     mixdown_settings: meethook_transcribe::mixdown::Settings,
     vocab: Option<&str>,
+    json_progress: bool,
+) -> Result<()> {
+    if json_progress {
+        // First, so the mode is in force before anything can print or draw, and the watcher is
+        // running before the first long step. Ordinary runs never reach this: their stdin may
+        // be closed or /dev/null.
+        meethook_transcribe::set_json_events(true);
+        meethook_transcribe::exit_when_stdin_closes();
+    }
+    let result = transcribe_inner(
+        paths,
+        session_ids,
+        force,
+        isolate,
+        template,
+        mixdown_settings,
+        vocab,
+    );
+    if json_progress && let Err(e) = &result {
+        meethook_transcribe::emit(
+            serde_json::json!({"event": "run_failed", "error": format!("{e:#}")}),
+        );
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)] // see `transcribe`
+fn transcribe_inner(
+    paths: &Paths,
+    session_ids: &[String],
+    force: bool,
+    isolate: bool,
+    template: Option<&Path>,
+    mixdown_settings: meethook_transcribe::mixdown::Settings,
+    vocab: Option<&str>,
 ) -> Result<()> {
     let requested = parse_session_ids(session_ids)?;
     let template = TranscriptTemplate::resolve(paths, template)?;
@@ -126,6 +161,13 @@ pub fn transcribe(
         };
 
     let stdout = io::stdout();
+    // In machine-readable mode stdout is JSON only, so the human per-session lines are dropped;
+    // the same facts arrive as events.
+    let mut out: Box<dyn Write> = if meethook_transcribe::json_events() {
+        Box::new(io::sink())
+    } else {
+        Box::new(stdout.lock())
+    };
     let report = run_batch(
         paths,
         &requested,
@@ -134,8 +176,14 @@ pub fn transcribe(
         &template,
         mixdown_settings,
         &mut open_engine,
-        &mut stdout.lock(),
+        &mut out,
     )?;
+    meethook_transcribe::emit(serde_json::json!({
+        "event": "run_finished",
+        "transcribed": report.transcribed,
+        "skipped": report.skipped,
+        "failed": report.failed,
+    }));
 
     // Skips -- including orphans -- are normal and stay at exit 0; a session that genuinely
     // failed is what makes the run unsuccessful.

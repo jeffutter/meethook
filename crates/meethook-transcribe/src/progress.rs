@@ -27,13 +27,99 @@
 //! units done is what keeps unit tests, short tracks and the `import`/`levels`/`trials` paths
 //! silent with no size threshold to pick: a phase that finishes inside [`INTERVAL`] never
 //! reaches its first line, and never prints a closing one either.
+//!
+//! # Machine-readable mode
+//!
+//! [`set_json_events`] switches the process into the mode a parent program reads (`meethook
+//! transcribe --json-progress`). Stdout then carries only JSON objects, one per line, each
+//! tagged by `"event"`; bars and heartbeat lines are replaced by `phase` events, and [`note`]
+//! stays on stderr. The events are:
+//!
+//! | event | fields |
+//! |---|---|
+//! | `session_started` | `index`, `total`, `id` |
+//! | `phase` | `session` (id or null), `label`, `percent`, `elapsed_s` |
+//! | `session_finished` | `id`, `turns` |
+//! | `session_failed` | `id`, `error` |
+//! | `session_skipped` | `id`, `reason` |
+//! | `download` | `name`, `done`, `total` (bytes) |
+//! | `run_finished` | `transcribed`, `skipped`, `failed` |
+//! | `run_failed` | `error` |
+//!
+//! A `phase` event is sent at most once per [`INTERVAL`] (5 seconds) per phase, plus a closing
+//! one at 100% for a phase that spoke, so a reader that hears nothing for much longer than
+//! that can call the process hung. `download` is sent at each quarter and at least every
+//! [`INTERVAL`], and once at completion.
+//!
+//! In this mode the process also ends when its parent dies; see [`exit_when_stdin_closes`].
 
 use std::fmt::Display;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+
+/// Whether the process is in machine-readable mode.
+static JSON: AtomicBool = AtomicBool::new(false);
+
+/// Switches the process into machine-readable mode. Called once, before any work starts.
+pub fn set_json_events(on: bool) {
+    JSON.store(on, Ordering::Relaxed);
+}
+
+/// Whether [`set_json_events`] was turned on.
+pub fn json_events() -> bool {
+    JSON.load(Ordering::Relaxed)
+}
+
+/// Writes one event as a compact JSON line on stdout and flushes it, so a parent reading the
+/// pipe sees it immediately. A no-op outside machine-readable mode.
+pub fn emit(event: serde_json::Value) {
+    if !json_events() {
+        return;
+    }
+    let mut stdout = std::io::stdout().lock();
+    // A closed pipe means the parent is gone; the stdin watcher ends the process, so there is
+    // nothing useful to do with the error here.
+    let _ = writeln!(stdout, "{event}");
+    let _ = stdout.flush();
+}
+
+/// Reads `reader` to its end, discarding the data, then calls `on_eof`.
+///
+/// A read error other than an interruption counts as the end: a pipe that errors is as dead
+/// as one that closed.
+pub fn watch<R: Read>(mut reader: R, on_eof: impl FnOnce()) {
+    let mut buffer = [0u8; 256];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    on_eof();
+}
+
+/// Ends the process when stdin reaches end of file.
+///
+/// The parent of a `--json-progress` run holds the write end of stdin as a pipe, so the kernel
+/// closes it when the parent dies by any means, SIGKILL included, and this thread sees EOF.
+/// Only for machine-readable mode: an ordinary run's stdin may be closed or `/dev/null`, which
+/// would end it at once. Exits with `_exit` (code 2): destructors and atexit handlers inside
+/// whisper.cpp or Metal must not run mid-inference, and every file this run writes is written
+/// atomically, so stopping anywhere leaves no torn output.
+pub fn exit_when_stdin_closes() {
+    std::thread::spawn(|| {
+        watch(std::io::stdin().lock(), || {
+            // SAFETY: `_exit` takes no pointers and never returns.
+            unsafe { libc::_exit(2) }
+        })
+    });
+}
 
 /// How long a phase must run before a bar is drawn for it on a terminal.
 ///
@@ -50,11 +136,18 @@ fn display() -> &'static MultiProgress {
 /// Whether stderr is a terminal that can redraw a bar.
 fn interactive() -> bool {
     static INTERACTIVE: OnceLock<bool> = OnceLock::new();
-    *INTERACTIVE.get_or_init(|| std::io::stderr().is_terminal())
+    !json_events() && *INTERACTIVE.get_or_init(|| std::io::stderr().is_terminal())
 }
 
 /// Which session the phases now starting belong to, as `[2/5] 20261123-115624`.
 static CONTEXT: Mutex<Option<String>> = Mutex::new(None);
+
+/// The bare id of the session in [`CONTEXT`], for machine-readable events.
+static SESSION_ID: Mutex<Option<String>> = Mutex::new(None);
+
+fn session_id() -> Option<String> {
+    SESSION_ID.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 fn context() -> Option<String> {
     CONTEXT.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -69,6 +162,13 @@ fn context() -> Option<String> {
 /// ever one.
 pub fn session(index: usize, total: usize, id: impl Display) -> SessionScope {
     *CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("[{index}/{total}] {id}"));
+    *SESSION_ID.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
+    emit(serde_json::json!({
+        "event": "session_started",
+        "index": index,
+        "total": total,
+        "id": id.to_string(),
+    }));
     SessionScope(())
 }
 
@@ -78,6 +178,7 @@ pub struct SessionScope(());
 impl Drop for SessionScope {
     fn drop(&mut self) {
         *CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *SESSION_ID.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -104,6 +205,8 @@ pub struct Download {
     name: String,
     next_quarter: u64,
     finished: bool,
+    /// When a machine-readable `download` event was last sent.
+    last_spoke: Instant,
 }
 
 impl Download {
@@ -127,6 +230,7 @@ impl Download {
             bar.set_prefix(format!("downloading {name} (one time)"));
             display().add(bar)
         });
+        emit(download_event(name, 0, total));
         if bar.is_none() {
             note(format!("Fetching {name} ({size}, one time)"));
         }
@@ -135,12 +239,25 @@ impl Download {
             name: name.to_owned(),
             next_quarter: 1,
             finished: false,
+            last_spoke: Instant::now(),
         }
     }
 
     /// Reports `done` of `total` bytes.
     pub fn update(&mut self, done: u64, total: u64) {
         if self.finished {
+            return;
+        }
+        if json_events() {
+            let now = Instant::now();
+            let quarter = (done * 4).checked_div(total).unwrap_or(0);
+            let complete = done >= total;
+            if complete || quarter >= self.next_quarter || should_speak(self.last_spoke, now) {
+                self.next_quarter = quarter + 1;
+                self.last_spoke = now;
+                self.finished = complete;
+                emit(download_event(&self.name, done, total));
+            }
             return;
         }
         if let Some(bar) = &self.bar {
@@ -159,6 +276,10 @@ impl Download {
             note(format!("  {}: {}%", self.name, quarter * 25));
         }
     }
+}
+
+fn download_event(name: &str, done: u64, total: u64) -> serde_json::Value {
+    serde_json::json!({"event": "download", "name": name, "done": done, "total": total})
 }
 
 /// How long a phase stays quiet between lines.
@@ -216,6 +337,8 @@ pub(crate) struct Phase {
     spoke: bool,
     /// The session this phase belongs to, fixed when it starts.
     context: Option<String>,
+    /// The bare id of that session, for machine-readable events.
+    session_id: Option<String>,
     /// The terminal bar, once the phase has run long enough to deserve one.
     bar: Option<ProgressBar>,
 }
@@ -244,6 +367,7 @@ impl Phase {
             last_spoke: now,
             spoke: false,
             context: context(),
+            session_id: session_id(),
             bar: None,
         }
     }
@@ -261,7 +385,11 @@ impl Phase {
     /// reads and go quiet for the whole phase. Overstating `total` only costs extra clock
     /// reads, so an upper bound is safe where an exact count is not available.
     pub(crate) fn at(&mut self, done: usize, total: usize) {
-        if interactive() {
+        if json_events() {
+            if let Some(since) = self.due_to_speak(total, Instant::now) {
+                emit(self.event(percent(done, total), since));
+            }
+        } else if interactive() {
             self.bar_at(done, total);
         } else if let Some(line) = self.tick(done, total, Instant::now) {
             eprintln!("{line}");
@@ -284,6 +412,10 @@ impl Phase {
                 self.label,
                 elapsed(now.saturating_duration_since(self.started))
             ));
+        } else if json_events() {
+            if self.spoke {
+                emit(self.event(100, now.saturating_duration_since(self.started)));
+            }
         } else if let Some(line) = self.closing(now) {
             eprintln!("{line}");
         }
@@ -328,19 +460,37 @@ impl Phase {
         total: usize,
         clock: F,
     ) -> Option<String> {
+        let since = self.due_to_speak(total, clock)?;
+        Some(line(
+            self.context.as_deref(),
+            &self.label,
+            done,
+            total,
+            since,
+        ))
+    }
+
+    /// The throttle shared by lines and events: when this call should speak, records that it
+    /// did and returns how long the phase has been running.
+    fn due_to_speak<F: FnOnce() -> Instant>(&mut self, total: usize, clock: F) -> Option<Duration> {
         let now = self.due(total, clock)?;
         if !should_speak(self.last_spoke, now) {
             return None;
         }
         self.last_spoke = now;
         self.spoke = true;
-        Some(line(
-            self.context.as_deref(),
-            &self.label,
-            done,
-            total,
-            now.saturating_duration_since(self.started),
-        ))
+        Some(now.saturating_duration_since(self.started))
+    }
+
+    /// The machine-readable form of a progress line.
+    fn event(&self, percent: u64, since_start: Duration) -> serde_json::Value {
+        serde_json::json!({
+            "event": "phase",
+            "session": self.session_id,
+            "label": self.label,
+            "percent": percent,
+            "elapsed_s": since_start.as_secs(),
+        })
     }
 
     /// The current time if this call is one that reads the clock (see [`CLOCK_READS`]).
@@ -540,6 +690,42 @@ mod tests {
         let line = phase.tick(42, 100, || clock.now()).unwrap();
 
         assert_eq!(line, "[2/5] 20261123-115624  cancelling echo: 42% (1m12s)");
+    }
+
+    #[test]
+    fn a_phase_event_names_the_session_phase_percent_and_elapsed_seconds() {
+        let clock = FakeClock::new();
+        let scope = session(1, 2, "20261123-115624");
+        let mut phase = Phase::started_at("cancelling echo", clock.base);
+        drop(scope);
+        clock.advance(Duration::from_secs(72));
+
+        let since = phase.due_to_speak(100, || clock.now()).unwrap();
+
+        assert_eq!(
+            phase.event(42, since),
+            serde_json::json!({
+                "event": "phase",
+                "session": "20261123-115624",
+                "label": "cancelling echo",
+                "percent": 42,
+                "elapsed_s": 72,
+            })
+        );
+    }
+
+    #[test]
+    fn watch_calls_on_eof_only_after_the_data_has_ended() {
+        let mut fired = false;
+        watch(std::io::Cursor::new(vec![1u8; 1000]), || fired = true);
+        assert!(fired);
+    }
+
+    #[test]
+    fn the_default_mode_is_human() {
+        // Nothing in this crate's unit tests turns the mode on, so the default path (no stdin
+        // thread, lines on stderr) is the one in force.
+        assert!(!json_events());
     }
 
     #[test]

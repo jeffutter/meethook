@@ -301,6 +301,20 @@ enum Command {
         #[arg(long)]
         no_isolate: bool,
 
+        /// Report progress as JSON lines on stdout, for a parent program to read
+        ///
+        /// Stdout then carries only one JSON object per line, tagged by "event":
+        /// session_started, phase, session_finished, session_failed, session_skipped,
+        /// download, run_finished and run_failed. A phase reports at most every 5 seconds
+        /// while it runs (and once more at 100%), so silence much longer than that means
+        /// a hang. Human-readable notes still go to stderr.
+        ///
+        /// The process also exits (code 2) when its stdin reaches end of file, so the parent
+        /// must hold stdin open as a pipe for as long as it wants the run to continue; a
+        /// stdin of /dev/null ends the run at once. Without this flag stdin is never read.
+        #[arg(long)]
+        json_progress: bool,
+
         /// Vocabulary profile from vocabulary.toml to bias Whisper with, on top of `[global]`
         ///
         /// One profile per run, never a merge. Without this only `[global]` applies. Naming a
@@ -603,6 +617,7 @@ fn main() -> Result<()> {
             session_ids,
             force,
             no_isolate,
+            json_progress,
             vocab,
             bitrate,
             pan,
@@ -623,6 +638,7 @@ fn main() -> Result<()> {
                 },
             },
             vocab.as_deref(),
+            json_progress,
         ),
         Command::Enroll(args) => commands::enroll(&paths, &args, template),
         Command::Licenses => unreachable!("printed before the root was resolved"),
