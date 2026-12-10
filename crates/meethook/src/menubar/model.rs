@@ -49,6 +49,36 @@ impl Pane {
     }
 }
 
+/// Where the app stands as a login item, read from the system each time it is shown: nothing is
+/// stored here, so a change made in System Settings shows up the next time the menu is painted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginItem {
+    Off,
+    On,
+    /// Registered, but the user has not approved it in System Settings.
+    NeedsApproval,
+    /// Not running from an installed .app, so there is nothing to register.
+    Unavailable,
+}
+
+impl LoginItem {
+    pub fn title(self) -> &'static str {
+        match self {
+            LoginItem::Off | LoginItem::On => "Launch at Login",
+            LoginItem::NeedsApproval => "Launch at Login (approve in System Settings)",
+            LoginItem::Unavailable => "Launch at Login (needs the installed app)",
+        }
+    }
+
+    pub fn checked(self) -> bool {
+        self == LoginItem::On
+    }
+
+    pub fn enabled(self) -> bool {
+        self != LoginItem::Unavailable
+    }
+}
+
 /// The longest one-line problem the menu shows, in characters.
 const PROBLEM_CHARS: usize = 80;
 
@@ -1270,5 +1300,21 @@ mod tests {
         let mut idle = MenuModel::new();
         idle.transcribe_started(t);
         assert!(!idle.quit_must_wait());
+    }
+
+    #[test]
+    fn the_login_item_reads_as_the_system_says() {
+        assert!(LoginItem::On.checked());
+        for off in [
+            LoginItem::Off,
+            LoginItem::NeedsApproval,
+            LoginItem::Unavailable,
+        ] {
+            assert!(!off.checked());
+        }
+        assert!(LoginItem::Off.enabled() && LoginItem::NeedsApproval.enabled());
+        assert!(!LoginItem::Unavailable.enabled());
+        assert!(LoginItem::NeedsApproval.title().contains("approve"));
+        assert_eq!(LoginItem::On.title(), LoginItem::Off.title());
     }
 }

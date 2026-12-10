@@ -279,6 +279,11 @@ recording (with a clock) or finalizing:
   Listening** starts again.
 - **Stop This Recording** ends the current session and goes back to listening, like `s` in the
   full-screen UI.
+- **Launch at Login** registers `Meethook.app` as a login item (`SMAppService`). The checkmark is
+  read from the system each time, so turning it off in System Settings > General > Login Items
+  clears it here. If macOS asks for approval the item says so and opens that pane. It is disabled
+  when `meethook menubar` runs outside an installed `.app`. Registration is by bundle, so a new build
+  installed at the same path stays registered; moving the app to another path means toggling it again.
 - **Quit** finalizes a recording first. So do logging out, and Ctrl-C in the terminal it was
   started from.
 

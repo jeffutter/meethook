@@ -36,9 +36,10 @@ use objc2_foundation::{
     NSActivityOptions, NSArray, NSNotification, NSObject, NSProcessInfo, NSRunLoop,
     NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
+use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
 use super::log;
-use super::model::{Icon, MeetingView, MenuModel, MenuView, RunEnd, TranscribeView};
+use super::model::{Icon, LoginItem, MeetingView, MenuModel, MenuView, RunEnd, TranscribeView};
 use super::run::{Ended, Run};
 use super::transcribe::{Ended as JobEnded, Job, JobEnd};
 
@@ -118,6 +119,9 @@ struct Ui {
     transcribe_lock: Retained<NSMenuItem>,
     transcribe: Retained<NSMenuItem>,
     cancel_transcribe: Retained<NSMenuItem>,
+    launch_at_login: Retained<NSMenuItem>,
+    /// What was last painted on `launch_at_login`.
+    login_painted: Cell<Option<LoginItem>>,
 }
 
 define_class!(
@@ -167,6 +171,7 @@ define_class!(
                 return NSApplicationTerminateReply::TerminateLater;
             }
             self.catch_up();
+            self.paint_login_item();
             // A transcription never holds a quit up; only the recorder does.
             self.ivars().state.borrow_mut().transcribe.take();
             let must_wait = self.ivars().state.borrow().model.quit_must_wait();
@@ -292,6 +297,29 @@ define_class!(
                     &path.to_string_lossy(),
                 ))));
             }
+        }
+
+        #[unsafe(method(toggleLaunchAtLogin:))]
+        fn toggle_launch_at_login(&self, _: Option<&AnyObject>) {
+            // SAFETY: plain message sends to the main-app service object.
+            unsafe {
+                let service = SMAppService::mainAppService();
+                match login_item() {
+                    LoginItem::NeedsApproval => SMAppService::openSystemSettingsLoginItems(),
+                    LoginItem::Unavailable => {}
+                    LoginItem::On => {
+                        if let Err(e) = service.unregisterAndReturnError() {
+                            log::append(&format!("Launch at Login: could not turn off: {e}"));
+                        }
+                    }
+                    LoginItem::Off => {
+                        if let Err(e) = service.registerAndReturnError() {
+                            log::append(&format!("Launch at Login: could not turn on: {e}"));
+                        }
+                    }
+                }
+            }
+            self.paint_login_item();
         }
 
         #[unsafe(method(quit:))]
@@ -424,6 +452,25 @@ impl Delegate {
             catch_up_transcribe(&self.ivars().paths, model, transcribe, counted_at);
         }
         self.paint();
+    }
+
+    /// Shows the system's login-item state on its menu item, if that changed.
+    fn paint_login_item(&self) {
+        let Some(ui) = self.ivars().ui.get() else {
+            return;
+        };
+        let now = login_item();
+        if ui.login_painted.replace(Some(now)) == Some(now) {
+            return;
+        }
+        ui.launch_at_login
+            .setTitle(&NSString::from_str(now.title()));
+        ui.launch_at_login.setEnabled(now.enabled());
+        ui.launch_at_login.setState(if now.checked() {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
     }
 
     /// Puts the model on screen, if it would look any different.
@@ -562,6 +609,8 @@ impl Delegate {
             transcribe_lock: label(),
             transcribe: self.item("", Some(sel!(startTranscribe:)), ""),
             cancel_transcribe: self.item("Cancel Transcription", Some(sel!(cancelTranscribe:)), ""),
+            launch_at_login: self.item("Launch at Login", Some(sel!(toggleLaunchAtLogin:)), ""),
+            login_painted: Cell::new(None),
         };
         for item in [
             &ui.meeting_line,
@@ -604,6 +653,7 @@ impl Delegate {
         menu.addItem(&ui.transcribe);
         menu.addItem(&ui.cancel_transcribe);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&ui.launch_at_login);
         menu.addItem(&open_log);
         menu.addItem(&quit);
         ui.status_item.setMenu(Some(&menu));
@@ -710,6 +760,22 @@ fn catch_up_transcribe(
 fn log_transcribe_end(end: &JobEnd) {
     if let Some(line) = log::transcribe_end_line(end) {
         log::append(&line);
+    }
+}
+
+/// The system's view of this app as a login item. Outside an installed .app the service reports
+/// not found, which is shown as unavailable rather than as an error.
+fn login_item() -> LoginItem {
+    // SAFETY: a plain message send to the main-app service object.
+    let status = unsafe { SMAppService::mainAppService().status() };
+    if status == SMAppServiceStatus::Enabled {
+        LoginItem::On
+    } else if status == SMAppServiceStatus::RequiresApproval {
+        LoginItem::NeedsApproval
+    } else if status == SMAppServiceStatus::NotRegistered {
+        LoginItem::Off
+    } else {
+        LoginItem::Unavailable
     }
 }
 

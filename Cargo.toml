@@ -298,6 +298,13 @@ sonora = "~0.3"
 # only the classes a status item and its menu touch are listed.
 objc2 = "0.6"
 objc2-foundation = "0.3"
+# Launch at Login: `SMAppService.mainApp` registers the running .app as a login item.
+objc2-service-management = { version = "0.3", default-features = false, features = [
+  "SMAppService",
+  "objc2",
+  "objc2-foundation",
+  "std",
+] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSApplication",
   "NSButton",
