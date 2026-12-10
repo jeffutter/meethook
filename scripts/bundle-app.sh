@@ -23,7 +23,9 @@ out=$3
 # The designated requirement of a signed release names this id; scripts/sign-app.sh checks it.
 bundle_id=com.jeffutter.meethook
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-template="$here/../nix/Info.plist.in"
+# The flake copies this script alone into the Nix store, where ../nix does not exist, so it
+# passes the template in explicitly.
+template=${INFO_PLIST_TEMPLATE:-"$here/../nix/Info.plist.in"}
 
 app="$out/Meethook.app"
 rm -rf "$app"

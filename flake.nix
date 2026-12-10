@@ -245,7 +245,7 @@
             { __noChroot = true; }
             ''
               mkdir -p "$out/Applications"
-              bash ${./scripts/bundle-app.sh} ${meethook}/bin/meethook ${version} "$out/Applications"
+              INFO_PLIST_TEMPLATE=${./nix/Info.plist.in} bash ${./scripts/bundle-app.sh} ${meethook}/bin/meethook ${version} "$out/Applications"
               /usr/bin/codesign --force --deep --sign - "$out/Applications/Meethook.app"
             '';
         in
