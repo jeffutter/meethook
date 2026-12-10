@@ -1,7 +1,7 @@
 //! Opening ONNX Runtime sessions.
 //!
-//! Two graphs run through here -- Nemotron diarization and the WeSpeaker embedder -- and
-//! both want the same thing: CoreML where the ops allow it (macOS), CPU everywhere else.
+//! The ONNX graphs run through here -- the WeSpeaker embedder and the voice isolator's fallback
+//! -- and both want the same thing: CoreML where the ops allow it (macOS), CPU everywhere else.
 //! That policy lives in one function rather than at each call site, so a future change to
 //! how this machine is driven is one edit rather than two.
 //!
@@ -221,23 +221,6 @@ mod tests {
         );
         assert_eq!(shape.len(), contract.rank, "{} rank", contract.name);
         shape.to_vec()
-    }
-
-    /// The Nemotron graph finds its weights by the literal name `model_fp16.onnx_data` beside
-    /// it, so a successful load of the installed pair proves the reference resolves.
-    #[test]
-    fn the_installed_nemotron_pair_loads() {
-        let Some(dir) = models_dir() else { return };
-        let all_there = crate::NEMOTRON_DIARIZATION_MODELS
-            .iter()
-            .all(|s| dir.join(s.file_name).is_file());
-        if !all_there {
-            eprintln!("skipping: Nemotron pair not installed; run fetch-onnx-models");
-            return;
-        }
-        let graph = dir.join(crate::NEMOTRON_DIARIZATION_GRAPH.file_name);
-        let loaded = open_session(&graph).expect("the installed Nemotron pair must load");
-        assert!(!loaded.session.inputs().is_empty());
     }
 
     #[test]

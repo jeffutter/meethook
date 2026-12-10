@@ -12,75 +12,148 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use meethook_session::SpeakerCluster;
+use transcribe_cpp::{
+    Backend, DiarizeExtension, DiarizeOptions, DiarizeSession, Model, ModelOptions,
+    Nemotron3DiarDiarizeOptions, Nemotron3DiarPreset, SpeakerSegment,
+};
 
+use crate::asr::install_logging_hooks;
 use crate::audio::TARGET_RATE;
 use crate::diarize::{Diarization, Diarize, SpeakerTurn};
-use crate::nemotron_graph::NemotronGraph;
-use crate::nemotron_mel::NemotronMel;
-use crate::nemotron_stream::{SpeakerStep, speaker_probabilities};
+use crate::models::NEMOTRON_DIARIZATION_MODEL;
 use crate::nemotron_turns::{SlotTurn, slot_turns};
 use crate::progress::Phase;
 use crate::speakers::{
     MIN_EMBEDDABLE_SECONDS, Turn, TurnEmbedder, WeSpeaker, reference_embedding, representatives,
     slice,
 };
-use crate::{Result, onnx};
+use crate::{Error, Result, gpu, onnx};
 
-/// Diarization by Nemotron's streaming speaker cache, with WeSpeaker voice fingerprints.
+/// Seconds of audio per `feed` to the diarization stream, about one preset chunk (30.4 s).
+const FEED_SECONDS: usize = 30;
+const FEED_SAMPLES: usize = FEED_SECONDS * TARGET_RATE as usize;
+
+/// Where speaker segments come from: the diarization model, or a script in tests.
+trait SpeakerSegments {
+    fn segments(&mut self, samples: &[f32]) -> Result<Vec<SpeakerSegment>>;
+}
+
+/// The Nemotron-3-Diarization GGUF on `transcribe-cpp`.
+struct GgufSegments {
+    session: DiarizeSession,
+    /// How long the last `run` took, for [`NemotronDiarizer::model_time`].
+    last_run: Duration,
+    // Declared after the session so the session drops first; it also holds its own reference.
+    _model: Model,
+}
+
+impl SpeakerSegments for GgufSegments {
+    /// One pass over the whole track, fed to a stream in [`FEED_SECONDS`] pieces. The
+    /// `VeryHighLatency` preset is the 30.4 s chunk, the offline-file operating point (also the
+    /// GGUF's own default); naming it keeps a future library default from changing the
+    /// operating point under this crate. `flush` returns every turn since the stream began and
+    /// equals what one `run` over the same audio gives.
+    ///
+    /// A stream rather than `DiarizeSession::run`: measured on a 129 minute track, `run` peaked
+    /// at 3.8 GB against 1.0 GB for a 10 minute one, memory that grows with the recording;
+    /// decision-016 has the comparison.
+    fn segments(&mut self, samples: &[f32]) -> Result<Vec<SpeakerSegment>> {
+        let options = DiarizeOptions {
+            family: Some(DiarizeExtension::Nemotron3Diar(
+                Nemotron3DiarDiarizeOptions {
+                    preset: Some(Nemotron3DiarPreset::VeryHighLatency),
+                },
+            )),
+        };
+        let started = Instant::now();
+        let failed = |e: transcribe_cpp::Error| Error::Nemotron(e.to_string());
+        let mut phase = Phase::start("diarize: nemotron");
+        let mut stream = self.session.stream(&options).map_err(failed)?;
+        let pieces = samples.len().div_ceil(FEED_SAMPLES);
+        for (index, piece) in samples.chunks(FEED_SAMPLES).enumerate() {
+            phase.at(index, pieces);
+            stream.feed(piece).map_err(failed)?;
+        }
+        let update = stream.flush().map_err(failed)?;
+        phase.done();
+        self.last_run = started.elapsed();
+        Ok(update.segments)
+    }
+}
+
+/// Diarization by Nemotron-3-Diarization on `transcribe-cpp`, with WeSpeaker voice fingerprints.
 ///
-/// Both graphs are loaded once and reused across a batch, like the Whisper context: loading is the expensive part.
+/// Both models are loaded once and reused across a batch, like the speech recognizer: loading is the expensive part.
 pub struct NemotronDiarizer {
-    graph: NemotronGraph,
-    mel: NemotronMel,
+    segments: GgufSegments,
     embedder: WeSpeaker,
-    accelerated: bool,
+    backend: Backend,
 }
 
 impl NemotronDiarizer {
-    /// Loads the Nemotron graph from `models_dir` (where the registry installs it) and the
+    /// Loads the Nemotron GGUF from `models_dir` (where the registry installs it) and the
     /// WeSpeaker graph from `embedding_model`.
+    ///
+    /// The backend follows `MEETHOOK_CPU` like the recognizer's: Metal by default on macOS, the
+    /// CPU on request, and a missing Metal device is an error that says so (see the `gpu` module).
     pub fn load(models_dir: &Path, embedding_model: &Path) -> Result<NemotronDiarizer> {
-        let graph = NemotronGraph::open(models_dir)?;
+        install_logging_hooks();
+        let backend = gpu::backend();
+        let options = ModelOptions {
+            backend,
+            ..ModelOptions::default()
+        };
+        let path = models_dir.join(NEMOTRON_DIARIZATION_MODEL.file_name);
+        let model = Model::load_with(&path, &options).map_err(|e| gpu::load_error(backend, e))?;
+        let session = model.diarize_session().map_err(|e| Error::Asr {
+            source: Box::new(e),
+        })?;
         let embedder = onnx::open_session(embedding_model)?;
         Ok(NemotronDiarizer {
-            accelerated: graph.accelerated && embedder.accelerated,
-            graph,
-            mel: NemotronMel::new(),
+            segments: GgufSegments {
+                session,
+                last_run: Duration::ZERO,
+                _model: model,
+            },
             embedder: WeSpeaker::new(embedder.session),
+            backend,
         })
     }
 
-    /// False when either graph fell back to CPU. Worth reporting: a CPU-only pass is correct and several times slower.
+    /// How long the Nemotron model took on the last track, without the voice-embedding step
+    /// that follows it; zero before the first. For benchmarks and the `nemotron-diarize` example.
+    pub fn model_time(&self) -> Duration {
+        self.segments.last_run
+    }
+
+    /// False when diarization runs on the CPU because `MEETHOOK_CPU` asked it to. Worth
+    /// reporting: a CPU pass is correct and several times slower. The WeSpeaker embedder is not
+    /// counted: it is a few percent of the time either way.
     pub fn accelerated(&self) -> bool {
-        self.accelerated
+        self.backend != Backend::Cpu
     }
 }
 
 impl Diarize for NemotronDiarizer {
     fn diarize(&mut self, speaker_16k_mono: &[f32]) -> Result<Diarization> {
-        diarize_with(
-            &mut self.graph,
-            &mut self.mel,
-            &mut self.embedder,
-            speaker_16k_mono,
-        )
+        diarize_with(&mut self.segments, &mut self.embedder, speaker_16k_mono)
     }
 }
 
 /// All the logic, over seams so tests need no weights.
 fn diarize_with(
-    step: &mut impl SpeakerStep,
-    mel: &mut NemotronMel,
+    source: &mut impl SpeakerSegments,
     embedder: &mut impl TurnEmbedder,
     samples: &[f32],
 ) -> Result<Diarization> {
     if samples.is_empty() {
         return Ok(Diarization::default());
     }
-    let probs = speaker_probabilities(step, mel, samples)?;
-    assemble(&slot_turns(&probs), samples, embedder)
+    let segments = source.segments(samples)?;
+    assemble(&slot_turns(&segments), samples, embedder)
 }
 
 /// One embedded turn of one slot.
@@ -183,9 +256,6 @@ fn assemble(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nemotron_cache::config::{CHUNK, HIDDEN, SPEAKERS};
-    use crate::nemotron_graph::{StepOutput, encoder_frames};
-    use crate::nemotron_mel::{MEL_BINS, STACK};
     use meethook_session::MIN_REPRESENTATIVE_SECONDS;
 
     fn t(slot: usize, start_s: f64, end_s: f64) -> SlotTurn {
@@ -329,50 +399,40 @@ mod tests {
         assert_eq!(run(&[]), Diarization::default());
     }
 
-    // ---- through a fake graph ----
+    // ---- through a fake model ----
 
-    /// A graph with no weights whose logits mark `active` slot ranges (in mel frames) as
-    /// speaking, wherever the loop asks.
+    /// A model with no weights that answers the given segments, and counts its calls.
     struct Scripted {
-        active: Vec<(usize, usize, usize)>,
+        segments: Vec<SpeakerSegment>,
         calls: usize,
     }
 
-    impl SpeakerStep for Scripted {
-        fn step(&mut self, f: &[f32], c: &[f32], _v: &[bool]) -> Result<StepOutput> {
-            let mel = f.len() / MEL_BINS;
-            let cached = c.len() / HIDDEN;
-            let enc = encoder_frames(mel);
-            let base = self.calls * CHUNK * STACK;
+    impl SpeakerSegments for Scripted {
+        fn segments(&mut self, _samples: &[f32]) -> Result<Vec<SpeakerSegment>> {
             self.calls += 1;
-            let mut logits = vec![-10.0; (cached + enc) * STACK * SPEAKERS];
-            for r in 0..enc * STACK {
-                let frame = base + r;
-                for &(slot, from, to) in &self.active {
-                    if (from..to).contains(&frame) {
-                        logits[(cached * STACK + r) * SPEAKERS + slot] = 10.0;
-                    }
-                }
-            }
-            Ok(StepOutput {
-                logits,
-                chunk_embeds: vec![0.0; enc * HIDDEN],
-                silence: vec![0.0; HIDDEN],
-            })
+            Ok(self.segments.clone())
         }
     }
 
-    fn run_graph(active: Vec<(usize, usize, usize)>, seconds: usize) -> Diarization {
+    fn seg(speaker_id: i32, from_s: f64, to_s: f64) -> SpeakerSegment {
+        SpeakerSegment {
+            t0_ms: (from_s * 1000.0) as i64,
+            t1_ms: (to_s * 1000.0) as i64,
+            speaker_id,
+            p: f32::NAN,
+        }
+    }
+
+    fn run_model(segments: Vec<SpeakerSegment>, seconds: usize) -> Diarization {
         let mut samples = vec![0.0f32; seconds * TARGET_RATE as usize];
         // Slot-coloured audio: the by-slot embedder reads the first sample of each clip.
-        for &(slot, from, to) in &active {
-            let (a, b) = (from * 160, (to * 160).min(samples.len()));
-            samples[a..b].fill(slot as f32 + 1.0);
+        for s in &segments {
+            let a = (s.t0_ms as usize) * TARGET_RATE as usize / 1000;
+            let b = ((s.t1_ms as usize) * TARGET_RATE as usize / 1000).min(samples.len());
+            samples[a..b].fill(s.speaker_id as f32);
         }
-        // Mel features of this audio are irrelevant: the fake ignores them.
         diarize_with(
-            &mut Scripted { active, calls: 0 },
-            &mut NemotronMel::new(),
+            &mut Scripted { segments, calls: 0 },
             &mut Fake(by_slot_vector, 0),
             &samples,
         )
@@ -380,9 +440,18 @@ mod tests {
     }
 
     #[test]
-    fn a_fake_graph_drives_the_whole_pipeline() {
-        // Frames are 10 ms: slot 0 speaks 1-6 s, slot 4 speaks 4-6 s (overlapping), then 8-9.
-        let d = run_graph(vec![(0, 100, 600), (4, 400, 600), (4, 800, 900)], 12);
+    fn a_fake_model_drives_the_whole_pipeline() {
+        // Speaker 1 speaks 1-6 s; speaker 5 speaks 4-6 s (overlapping), then 8-9 s. Speaker
+        // 1's 1-6 s arrives as two segments 0.4 s apart, which the merge joins.
+        let d = run_model(
+            vec![
+                seg(1, 1.0, 3.0),
+                seg(1, 3.4, 6.0),
+                seg(5, 4.0, 6.0),
+                seg(5, 8.0, 9.0),
+            ],
+            12,
+        );
         assert_eq!(d.clusters.len(), 2);
         assert_eq!(d.clusters[0].speech_seconds, 5.0);
         assert_eq!(d.clusters[1].speech_seconds, 3.0);
@@ -394,23 +463,17 @@ mod tests {
 
     #[test]
     fn a_silent_track_is_empty_and_ok() {
-        assert_eq!(run_graph(vec![], 12), Diarization::default());
+        assert_eq!(run_model(vec![], 12), Diarization::default());
     }
 
     #[test]
-    fn an_empty_track_never_touches_the_graph() {
-        let mut g = Scripted {
-            active: vec![],
+    fn an_empty_track_never_touches_the_model() {
+        let mut m = Scripted {
+            segments: vec![],
             calls: 0,
         };
-        let d = diarize_with(
-            &mut g,
-            &mut NemotronMel::new(),
-            &mut Fake(by_slot_vector, 0),
-            &[],
-        )
-        .unwrap();
+        let d = diarize_with(&mut m, &mut Fake(by_slot_vector, 0), &[]).unwrap();
         assert_eq!(d, Diarization::default());
-        assert_eq!(g.calls, 0);
+        assert_eq!(m.calls, 0);
     }
 }

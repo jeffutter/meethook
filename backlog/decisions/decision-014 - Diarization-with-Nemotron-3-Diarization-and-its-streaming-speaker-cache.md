@@ -3,7 +3,10 @@ id: decision-014
 title: Diarization with Nemotron-3-Diarization and its streaming speaker cache
 date: '2026-11-21T06:07:00Z'
 status: accepted
+superseded_in_part_by: decision-016
 ---
+**Superseded in part by decision-016:** the runtime is now the Nemotron-3-Diarization GGUF through `transcribe-cpp`, not the ONNX graph and the Rust port of the speaker cache. The hysteresis in the turn decoding is gone with it. Slot semantics, one cluster per slot with WeSpeaker embeddings, and the absence of a clustering step still apply; the text below is kept as history.
+
 ## Context
 
 <!-- SECTION:CONTEXT:BEGIN -->

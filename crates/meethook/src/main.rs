@@ -148,15 +148,16 @@ fn cpu_env_help() -> String {
         "\
 ENVIRONMENT:
 
-  {CPU_ENV_VAR:<12}  Run speech recognition on the CPU rather than Metal, many
-                times slower for the same transcript. It is the way forward
+  {CPU_ENV_VAR:<12}  Run speech recognition and diarization on the CPU rather than
+                Metal, many times slower for the same transcript. It is the way forward
                 when a run stops with `no usable Metal device` -- usually a
                 sandbox, CI, an SSH session with no window server, or a VM
                 without GPU passthrough hiding the GPU this machine has. Any
                 non-empty value counts, 0 included; an empty one is the same
-                as leaving it unset. Only speech recognition moves, so
-                diarization keeps whatever CoreML decided. Off macOS the CPU
-                is already the only path, so setting it changes nothing there."
+                as leaving it unset. Speaker embedding and voice isolation
+                stay on ONNX Runtime and keep whatever CoreML decided. Off
+                macOS the CPU is already the only path, so setting it changes
+                nothing there."
     )
 }
 

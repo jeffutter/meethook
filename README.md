@@ -91,7 +91,7 @@ compiler, libonnxruntime) yourself — see
 
 Model weights (speech recognition, diarization, speaker embedding) are downloaded on first use into
 `<data dir>/models/` rather than bundled. Diarization uses Nemotron-3-Diarization, a one-time
-199 MB download on the first `transcribe` — see [Data directory](#data-directory) below.
+201 MB download on the first `transcribe` — see [Data directory](#data-directory) below.
 
 ## Usage
 
@@ -384,8 +384,9 @@ quietly reinterpreted.
 A process that cannot reach the GPU stops rather than quietly degrading: `transcribe` reports
 `no usable Metal device` and exits nonzero. Set `MEETHOOK_CPU` to any non-empty value (`0`
 counts, an empty value does not) to choose the CPU deliberately, which `transcribe` confirms
-once at startup with a `Note:` line on stderr. The switch covers speech recognition only;
-diarization keeps whatever CoreML decided, and off macOS there is nothing to opt out of.
+once at startup with a `Note:` line on stderr. The switch covers speech recognition and
+diarization; speaker embedding and voice isolation run on ONNX Runtime and keep whatever CoreML decided. Off macOS
+there is nothing to opt out of.
 
 ### `meethook enroll [SESSION_ID...]`
 

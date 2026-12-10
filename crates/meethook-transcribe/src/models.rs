@@ -64,38 +64,20 @@ pub const FIRERED_VAD_MODEL: ModelSpec = ModelSpec {
     size_bytes: 2_306_042,
 };
 
-/// Directory under the models directory that holds the Nemotron pair. Unique to this model.
-#[cfg(test)]
-const NEMOTRON_DIR: &str = "nemotron-3-diarization-fp16";
-
-/// The Nemotron-3-Diarization graph (fp16), half of a two-file model.
+/// The diarization checkpoint: Nemotron-3-Diarization as a GGUF for `transcribe-cpp`, from
+/// `handy-computer/Nemotron-3-Diarization-gguf`. License: OpenMDW-1.1 (the model card says
+/// commercial use is allowed).
 ///
-/// License: OpenMDW-1.1 (the model card says commercial use is allowed).
-///
-/// The graph is 352 kB and refers to its weights by the literal external-data name
-/// `model_fp16.onnx_data` (seen with `strings` on the graph), so the data file cannot be
-/// renamed to something collision-proof in the flat models directory. Instead both files keep
-/// their original names inside the `nemotron-3-diarization-fp16` directory, a directory name no other model uses.
-/// Install both together via [`NEMOTRON_DIARIZATION_MODELS`].
-///
-/// Revision, hash and size come from the git-LFS pointer at the `raw/` path, as for
-/// [`ASR_MODEL`]. A q4f16 variant (73 MB) exists but was not evaluated for accuracy.
-pub const NEMOTRON_DIARIZATION_GRAPH: ModelSpec = ModelSpec {
-    file_name: "nemotron-3-diarization-fp16/model_fp16.onnx",
-    url: "https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX/resolve/\
-          353b6f8ad2cac3580e982d7fbdf0a010786b0406/onnx/model_fp16.onnx",
-    sha256: "286f56d64d80755eb0c84f9158c3620c9eccccb84ec53b48942c3795cf5a0c7b",
-    size_bytes: 351_782,
-};
-
-/// The external weights for [`NEMOTRON_DIARIZATION_GRAPH`] (199 MB). Same revision and
-/// license; must sit beside the graph under this exact name.
-pub const NEMOTRON_DIARIZATION_DATA: ModelSpec = ModelSpec {
-    file_name: "nemotron-3-diarization-fp16/model_fp16.onnx_data",
-    url: "https://huggingface.co/onnx-community/Nemotron-3-Diarization-ONNX/resolve/\
-          353b6f8ad2cac3580e982d7fbdf0a010786b0406/onnx/model_fp16.onnx_data",
-    sha256: "affecf841c462d78c86b56a6eee6216b119809285bcbdb4d5c4d541810e9d317",
-    size_bytes: 199_287_808,
+/// F16 (201 MB) rather than Q8_0 (109 MB): it is the same precision the ONNX graph this
+/// replaced ran at, so speaker counts and speech seconds stay comparable with every number
+/// recorded before the switch (decision-016 compares the two). Revision, hash and size come
+/// from the git-LFS pointer at the `raw/` path, as for [`ASR_MODEL`].
+pub const NEMOTRON_DIARIZATION_MODEL: ModelSpec = ModelSpec {
+    file_name: "Nemotron-3-Diarization-F16.gguf",
+    url: "https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/resolve/\
+          dfb4385f5adcd8a108821404b787dbf3835b4590/Nemotron-3-Diarization-F16.gguf",
+    sha256: "8d697d9e3762d53d53ae999f30bf1f3dffc2e8df741d4086cfd9190576af84a2",
+    size_bytes: 200_706_784,
 };
 
 /// The voice isolator that strips room noise from the microphone track.
@@ -132,47 +114,24 @@ pub const VOICE_ISOLATOR_MLX_MODEL: ModelSpec = ModelSpec {
     size_bytes: 159_659_684,
 };
 
-/// Both Nemotron files; install every one before opening the graph.
-pub const NEMOTRON_DIARIZATION_MODELS: [ModelSpec; 2] =
-    [NEMOTRON_DIARIZATION_GRAPH, NEMOTRON_DIARIZATION_DATA];
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
-    const ALL: [&ModelSpec; 7] = [
+    const ALL: [&ModelSpec; 6] = [
         &ASR_MODEL,
         &EMBEDDING_MODEL,
         &FIRERED_VAD_MODEL,
-        &NEMOTRON_DIARIZATION_GRAPH,
-        &NEMOTRON_DIARIZATION_DATA,
+        &NEMOTRON_DIARIZATION_MODEL,
         &VOICE_ISOLATOR_MODEL,
         &VOICE_ISOLATOR_MLX_MODEL,
     ];
-
-    #[test]
-    fn the_nemotron_pair_shares_one_directory_with_the_names_the_graph_expects() {
-        let g = Path::new(NEMOTRON_DIARIZATION_GRAPH.file_name);
-        let d = Path::new(NEMOTRON_DIARIZATION_DATA.file_name);
-        assert_eq!(g.parent(), d.parent());
-        assert_eq!(g.parent(), Some(Path::new(NEMOTRON_DIR)));
-        assert_eq!(d.file_name().unwrap(), "model_fp16.onnx_data");
-        assert_eq!(g.file_name().unwrap(), "model_fp16.onnx");
-    }
 
     #[test]
     fn no_registry_path_collides_with_another() {
         for (i, a) in ALL.iter().enumerate() {
             for b in &ALL[i + 1..] {
                 assert_ne!(a.file_name, b.file_name);
-            }
-        }
-        for spec in ALL {
-            if spec.file_name != NEMOTRON_DIARIZATION_GRAPH.file_name
-                && spec.file_name != NEMOTRON_DIARIZATION_DATA.file_name
-            {
-                assert_ne!(spec.file_name, NEMOTRON_DIR);
             }
         }
     }

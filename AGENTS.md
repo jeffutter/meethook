@@ -71,8 +71,8 @@ not on the table).
 
 Useful runtime env vars: `MEETHOOK_ROOT` (data dir, default `~/meethook`; `--root` overrides
 it), `MEETHOOK_TEMPLATE` (transcript template override), `MEETHOOK_CPU` set to any non-empty
-value (`0` included; run speech recognition on the CPU instead of Metal, leaving CoreML diarization
-alone -- see `meethook-transcribe::gpu`, which requests Metal by default and fails with an
+value (`0` included; run speech recognition and diarization on the CPU instead of Metal, leaving the
+ONNX Runtime graphs (speaker embedding, voice isolation) on whatever CoreML decides -- see `meethook-transcribe::gpu`, which requests Metal by default and fails with an
 explanation, rather than silently falling back, when no device is reachable).
 
 See `LINUX.md` for what does and doesn't work off macOS (no `record`, no calendar
@@ -121,7 +121,7 @@ session directory.** That contract is the thing to understand before touching an
   than one unified capture, both to dodge a known macOS 15 corruption bug and because echo
   cancellation later needs the speaker track as an independent reference signal.
 - **`meethook-transcribe`** — the batch pipeline: AEC pre-pass, VAD (FireRedVAD, via ONNX), diarization
-  (Nemotron-3-Diarization with its streaming speaker cache, one pass over the track), speaker embedding/matching, ASR (Cohere Transcribe 2.0 Nano through `transcribe-cpp`, i.e. transcribe.cpp on ggml; `whisper-rs` is gone and must not come back, because two ggml copies in one binary crash), turn merging, and
+  (Nemotron-3-Diarization GGUF through `transcribe-cpp`, fed to a diarize stream in one pass over the track; WeSpeaker fingerprints stay on ONNX), speaker embedding/matching, ASR (Cohere Transcribe 2.0 Nano through `transcribe-cpp`, i.e. transcribe.cpp on ggml; `whisper-rs` is gone and must not come back, because two ggml copies in one binary crash), turn merging, and
   the `mixdown` module (public, unlike its siblings) that produces `meeting.opus`. The mic
   track is never diarized — there's exactly one local speaker, always labelled `You`; the
   speaker track is diarized and each turn attributed to a distinct voice.

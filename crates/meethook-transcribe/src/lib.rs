@@ -32,18 +32,8 @@ mod mlx_kernels;
 #[cfg(mlx_engine)]
 mod mlx_metallib;
 mod models;
-// Not called by production code until TASK-088.08 diarizes with Nemotron.
-#[allow(dead_code)]
-mod nemotron_cache;
 mod nemotron_diarize;
-mod nemotron_mel;
-// Reached through the re-export below until TASK-088.08 diarizes with it.
-mod nemotron_stream;
 mod nemotron_turns;
-// Likewise not called until TASK-088.06 (the `nemotron-step` example reaches it through the
-// re-exports below).
-#[allow(dead_code)]
-mod nemotron_graph;
 // Public, unlike every other module here, for the same reason `meethook_session::wav` is: its
 // two functions are called `mix` and `write`, and those names carry their meaning only next to
 // the module's own.
@@ -91,14 +81,10 @@ pub use mic_isolation::{
 pub use loudness::integrated_lufs;
 pub use merge::merge;
 pub use models::{
-    ASR_MODEL, EMBEDDING_MODEL, FIRERED_VAD_MODEL, NEMOTRON_DIARIZATION_DATA,
-    NEMOTRON_DIARIZATION_GRAPH, NEMOTRON_DIARIZATION_MODELS, VOICE_ISOLATOR_MLX_MODEL,
-    VOICE_ISOLATOR_MODEL,
+    ASR_MODEL, EMBEDDING_MODEL, FIRERED_VAD_MODEL, NEMOTRON_DIARIZATION_MODEL,
+    VOICE_ISOLATOR_MLX_MODEL, VOICE_ISOLATOR_MODEL,
 };
 pub use nemotron_diarize::NemotronDiarizer;
-pub use nemotron_graph::{NemotronGraph, StepOutput, encoder_valid};
-pub use nemotron_mel::NemotronMel;
-pub use nemotron_stream::{SpeakerStep, speaker_probabilities};
 pub use nemotron_turns::{SlotTurn, slot_turns};
 pub use onnx::{Loaded, open_session};
 pub use progress::{Download, emit, exit_when_stdin_closes, json_events, note, set_json_events};
@@ -191,8 +177,8 @@ pub enum Error {
     #[error("voice activity detection failed: {0}")]
     Vad(String),
 
-    /// Inference through the Nemotron graph, or an input or output that does not match the
-    /// contract in doc-015. Loading is [`Error::Onnx`].
+    /// Running the Nemotron diarization model. Loading is [`Error::Asr`] (or the Metal
+    /// refusal), as for the recognizer.
     #[error("Nemotron diarization failed: {0}")]
     Nemotron(String),
 
@@ -200,24 +186,6 @@ pub enum Error {
     /// contract (see [`crate::VOICE_ISOLATOR_MODEL`]).
     #[error("voice isolation failed: {0}")]
     VoiceIsolator(String),
-
-    /// The graph's rotary position table holds 5000 encoder frames and cannot grow, so a step
-    /// whose cache, FIFO and chunk together exceed that cannot run at all.
-    #[error(
-        "a Nemotron step of {cached} cached + {chunk} chunk encoder frames exceeds the graph's \
-         limit of {limit} encoder frames (400 s); the cache and FIFO are held to {cache_len} + \
-         {fifo} frames and a chunk to {chunk_len} + {right} right-context frames, so a step \
-         this long means the caller is not chunking"
-    )]
-    NemotronPositionLimit {
-        cached: usize,
-        chunk: usize,
-        limit: usize,
-        cache_len: usize,
-        fifo: usize,
-        chunk_len: usize,
-        right: usize,
-    },
 
     #[error("could not load the ONNX model at {path}: {source}")]
     Onnx {

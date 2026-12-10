@@ -1,4 +1,5 @@
-//! Diarizes a speaker track with `NemotronDiarizer` and prints the clusters.
+//! Diarizes a speaker track with `NemotronDiarizer` and prints the clusters and the time the
+//! Nemotron step took. Needs the diarization GGUF (`fetch-onnx-models` installs it).
 //!
 //! ```text
 //! cargo run --release --example nemotron-diarize ~/meethook/sessions/X/speaker.wav [seconds]
@@ -34,9 +35,17 @@ fn main() {
     let models = root.join("models");
     let mut diarizer = NemotronDiarizer::load(&models, &models.join(EMBEDDING_MODEL.file_name))
         .unwrap_or_else(|e| fail(&format!("{e}")));
+    let started = std::time::Instant::now();
     let d = diarizer
         .diarize(&audio)
         .unwrap_or_else(|e| fail(&format!("{e}")));
+    println!(
+        "{:.1} s of audio: nemotron step {:.2} s, whole diarization {:.2} s, accelerated {}",
+        audio.len() as f64 / 16_000.0,
+        diarizer.model_time().as_secs_f64(),
+        started.elapsed().as_secs_f64(),
+        diarizer.accelerated()
+    );
     println!("{} clusters, {} turns", d.clusters.len(), d.turns.len());
     for c in &d.clusters {
         println!(

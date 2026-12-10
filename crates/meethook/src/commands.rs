@@ -28,8 +28,7 @@ use meethook_transcribe::CPU_ENV_VAR;
 use meethook_transcribe::{
     ASR_MODEL, AsrEngine, Attribution, Diarize, Download, EMBEDDING_MODEL, Engines,
     FIRERED_VAD_MODEL, FireRedVad, GateSpeechFinder, Isolation, IsolationStage,
-    NEMOTRON_DIARIZATION_DATA, NEMOTRON_DIARIZATION_GRAPH, NemotronDiarizer, VocabularyChoice,
-    VoiceIsolator, note, run_batch,
+    NEMOTRON_DIARIZATION_MODEL, NemotronDiarizer, VocabularyChoice, VoiceIsolator, note, run_batch,
 };
 
 /// Takes `<root>/write.lock`, or refuses naming whoever holds it.
@@ -146,34 +145,22 @@ fn transcribe_inner(
             // Smallest first, so that a first run reaches its slowest download last -- by which
             // point everything else is known to be in place. The VAD weights are 2.3 MB, the
             // WeSpeaker embedder is 26 MB, and the speech model is 528 MB. The Nemotron diarizer's
-            // 199 MB is the visible reason the first default run is slow, so it is announced.
+            // 201 MB is the visible reason the first default run is slow, so it is announced.
             let vad = fetch(&models_dir, &FIRERED_VAD_MODEL)?;
             let embedding = fetch(&models_dir, &EMBEDDING_MODEL)?;
             if !models_dir
-                .join(NEMOTRON_DIARIZATION_DATA.file_name)
+                .join(NEMOTRON_DIARIZATION_MODEL.file_name)
                 .is_file()
             {
                 note!(
-                    "Note: first run downloads 199 MB of diarization weights; later runs do not."
+                    "Note: first run downloads 201 MB of diarization weights; later runs do not."
                 );
             }
-            fetch(&models_dir, &NEMOTRON_DIARIZATION_GRAPH)?;
-            fetch(&models_dir, &NEMOTRON_DIARIZATION_DATA)?;
+            fetch(&models_dir, &NEMOTRON_DIARIZATION_MODEL)?;
             let diarizer = NemotronDiarizer::load(&models_dir, &embedding)?;
-            let accelerated = diarizer.accelerated();
+            let diarizer_on_cpu = !diarizer.accelerated();
             let diarizer: Box<dyn Diarize> = Box::new(diarizer);
             let asr_model = fetch(&models_dir, &ASR_MODEL)?;
-            // Only meaningful where a CoreML EP was compiled in: off macOS `accelerated` is
-            // always false by construction of the build, and printing "CoreML declined"
-            // there would name a component the platform never had.
-            #[cfg(target_os = "macos")]
-            if !accelerated {
-                // Correct but several times slower. Worth a line: the alternative is a user
-                // wondering why transcribing a meeting suddenly takes minutes.
-                note!("Note: CoreML declined these graphs; diarization is running on CPU.");
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = accelerated;
 
             let asr = AsrEngine::load(&asr_model, &vad)?;
             // Only when isolation is on, and after everything cheaper: the factory only runs
@@ -188,14 +175,16 @@ fn transcribe_inner(
             // Same reasoning: off macOS the CPU is the only path, so a non-accelerated
             // engine is not a reportable choice -- it is the build.
             #[cfg(target_os = "macos")]
-            if !asr.accelerated() {
+            if !asr.accelerated() || diarizer_on_cpu {
                 // Only reachable via MEETHOOK_CPU, so this confirms an explicit choice rather
                 // than reporting a surprise -- and says out loud what that choice costs.
                 note!(
-                    "Note: {CPU_ENV_VAR} is set; speech recognition is running on the CPU and \
-                     will be much slower."
+                    "Note: {CPU_ENV_VAR} is set; speech recognition and diarization are running \
+                     on the CPU and will be much slower."
                 );
             }
+            #[cfg(not(target_os = "macos"))]
+            let _ = diarizer_on_cpu;
 
             Ok(Engines {
                 asr: Box::new(asr),

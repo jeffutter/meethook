@@ -1,4 +1,5 @@
-//! Installs the ONNX graphs diarization and speaker embedding need, so model-gated tests have weights to load.
+//! Installs the ONNX graphs speaker embedding and voice isolation need, and the diarization GGUF
+//! the `nemotron-diarize` example loads, so model-gated tests and examples have weights to load.
 //!
 //! ```text
 //! cargo run --example fetch-onnx-models
@@ -10,14 +11,13 @@
 //! makes, against the same [`ModelSpec`] constants, so what gets installed here is byte for
 //! byte what the tool installs -- verified against the embedded sha256, not merely downloaded.
 //!
-//! Together they are several hundred MB (the Nemotron weights are 199 MB and the voice
-//! isolator 261 MB of that), which is why this is a deliberate invocation rather than
+//! Together they are several hundred MB (the voice isolator is 261 MB and the diarization GGUF 201 MB of that), which is why this is a deliberate invocation rather than
 //! something `cargo test` does behind the user's back.
 
 use std::io::Write;
 
 use meethook_models::{ModelSpec, ensure_model};
-use meethook_transcribe::{EMBEDDING_MODEL, NEMOTRON_DIARIZATION_MODELS, VOICE_ISOLATOR_MODEL};
+use meethook_transcribe::{EMBEDDING_MODEL, NEMOTRON_DIARIZATION_MODEL, VOICE_ISOLATOR_MODEL};
 
 fn main() {
     let root = match std::env::var_os("MEETHOOK_ROOT") {
@@ -28,10 +28,11 @@ fn main() {
     };
     let models_dir = root.join("models");
 
-    for spec in [&EMBEDDING_MODEL, &VOICE_ISOLATOR_MODEL]
-        .into_iter()
-        .chain(&NEMOTRON_DIARIZATION_MODELS)
-    {
+    for spec in [
+        &EMBEDDING_MODEL,
+        &VOICE_ISOLATOR_MODEL,
+        &NEMOTRON_DIARIZATION_MODEL,
+    ] {
         install(&models_dir, spec);
     }
 }
