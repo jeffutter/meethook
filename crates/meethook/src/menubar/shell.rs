@@ -1,0 +1,406 @@
+//! The AppKit half of the menu bar app.
+//!
+//! One timer does all the work: it takes what the run has said, advances the clock and repaints
+//! what changed. It runs in the common run loop modes, which is what keeps it going while the
+//! menu is open and while a quit is waiting for a session to finalize.
+//!
+//! # Two rules for anything added here
+//!
+//! **No `RefCell` borrow across an AppKit call.** AppKit calls back synchronously (`terminate:`
+//! asks the delegate before it returns), and a second borrow would panic inside an Objective-C
+//! callback, which aborts the process in the middle of a recording. Decide under the borrow, let
+//! it go, then call.
+//!
+//! **Never `terminate:` from the timer.** A quit that has to wait spins a run loop *inside*
+//! `terminate:`, and a timer does not fire again inside its own callback, so the tick that would
+//! end the wait would never come.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use meethook_session::{LockState, Paths, RecordLock};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength,
+};
+use objc2_foundation::{
+    NSActivityOptions, NSArray, NSNotification, NSObject, NSProcessInfo, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSTimer, ns_string,
+};
+
+use super::model::{Icon, MenuModel, MenuView, RunEnd};
+use super::run::{Ended, Run};
+
+/// How often the menu catches up. Half a second, so the clock never visibly skips one.
+const TICK_SECS: f64 = 0.5;
+
+/// Set by the signal handler, acted on by the tick.
+static QUIT_SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+/// Runs the menu bar app until it is quit: the `menubar` command.
+///
+/// Must be called on the main thread. A quit exits the process from inside AppKit, so code after
+/// `app.run()` does not run; whatever has to happen at a quit belongs in
+/// `applicationShouldTerminate:`.
+pub(crate) fn menubar(paths: Paths) -> Result<()> {
+    let mtm = MainThreadMarker::new().context("the menu bar app must run on the main thread")?;
+
+    // Ctrl-C, SIGTERM, and the SIGHUP of the terminal that launched this. They quit the way the
+    // menu does, so a recording is finalized.
+    ctrlc::set_handler(|| QUIT_SIGNALLED.store(true, Ordering::Relaxed))
+        .context("could not install the interrupt handler")?;
+
+    let app = NSApplication::sharedApplication(mtm);
+    // A status item and no Dock icon.
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    // AppKit holds its delegate weakly; this local is what keeps it alive.
+    let delegate = Delegate::new(mtm, paths);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    app.run();
+    Ok(())
+}
+
+struct Ivars {
+    paths: Paths,
+    state: RefCell<State>,
+    /// Built once AppKit has finished launching.
+    ui: OnceCell<Ui>,
+    /// A quit is waiting for the run to end, and AppKit for our answer. It is answered once.
+    quit_pending: Cell<bool>,
+}
+
+struct State {
+    model: MenuModel,
+    run: Option<(Run, AwakeToken)>,
+    painted: Option<MenuView>,
+}
+
+struct Ui {
+    status_item: Retained<NSStatusItem>,
+    headline: Retained<NSMenuItem>,
+    detail: Retained<NSMenuItem>,
+    start_stop: Retained<NSMenuItem>,
+    stop_recording: Retained<NSMenuItem>,
+}
+
+define_class!(
+    // SAFETY: `NSObject` has no subclassing requirements, and `Delegate` does not implement
+    // `Drop`.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Ivars]
+    struct Delegate;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    // SAFETY: the methods have the signatures `NSApplicationDelegate` gives them.
+    unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn did_finish_launching(&self, _: &NSNotification) {
+            let ui = self.build_ui();
+            let _ = self.ivars().ui.set(ui);
+            self.start_listening();
+            self.start_ticking();
+        }
+
+        /// The last thing before the process exits, and the backstop for a second quit: AppKit
+        /// exits at once when one arrives while the first is still waiting (observed on macOS
+        /// 27.2), which would cut the session off mid-finalize. A normal quit finds no run here.
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _: &NSNotification) {
+            let run = {
+                let state = &mut *self.ivars().state.borrow_mut();
+                let must_wait = state.model.quit_must_wait();
+                state.run.take().filter(|_| must_wait)
+            };
+            if let Some((run, _awake)) = run {
+                run.stop();
+                run.outcome();
+            }
+        }
+
+        /// Quit, logout and shutdown all ask here first.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
+            if self.ivars().quit_pending.get() {
+                return NSApplicationTerminateReply::TerminateLater;
+            }
+            self.catch_up();
+            let must_wait = self.ivars().state.borrow().model.quit_must_wait();
+            self.stop_listening();
+            if must_wait {
+                self.ivars().quit_pending.set(true);
+                NSApplicationTerminateReply::TerminateLater
+            } else {
+                NSApplicationTerminateReply::TerminateNow
+            }
+        }
+    }
+
+    impl Delegate {
+        #[unsafe(method(tick:))]
+        fn tick(&self, _: &NSTimer) {
+            self.catch_up();
+
+            let running = self.ivars().state.borrow().run.is_some();
+            let app = NSApplication::sharedApplication(self.mtm());
+            if self.ivars().quit_pending.get() {
+                // However the run ended: a session that could not be finalized is no reason to
+                // refuse to quit.
+                if !running {
+                    self.ivars().quit_pending.set(false);
+                    app.replyToApplicationShouldTerminate(true);
+                }
+            } else if QUIT_SIGNALLED.swap(false, Ordering::Relaxed) {
+                // Not from in here: see the module's second rule.
+                // SAFETY: `quit:` is defined below and ignores its argument.
+                unsafe {
+                    let _: () = msg_send![
+                        self,
+                        performSelector: sel!(quit:),
+                        withObject: std::ptr::null::<AnyObject>(),
+                        afterDelay: 0.0_f64,
+                        inModes: &*NSArray::from_slice(&[NSRunLoopCommonModes]),
+                    ];
+                }
+            }
+        }
+
+        #[unsafe(method(startOrStop:))]
+        fn start_or_stop(&self, _: Option<&AnyObject>) {
+            let running = self.ivars().state.borrow().run.is_some();
+            if running {
+                self.stop_listening();
+            } else {
+                self.start_listening();
+            }
+        }
+
+        #[unsafe(method(stopRecording:))]
+        fn stop_recording(&self, _: Option<&AnyObject>) {
+            if let Some((run, _)) = &self.ivars().state.borrow().run {
+                run.stop_recording();
+            }
+        }
+
+        #[unsafe(method(quit:))]
+        fn quit(&self, _: Option<&AnyObject>) {
+            // A signal and a click can both ask; one wait is enough.
+            if !self.ivars().quit_pending.get() {
+                NSApplication::sharedApplication(self.mtm()).terminate(None);
+            }
+        }
+    }
+);
+
+impl Delegate {
+    fn new(mtm: MainThreadMarker, paths: Paths) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            paths,
+            state: RefCell::new(State {
+                model: MenuModel::new(),
+                run: None,
+                painted: None,
+            }),
+            ui: OnceCell::new(),
+            quit_pending: Cell::new(false),
+        });
+        // SAFETY: `NSObject`'s `init` takes nothing and returns the object.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn start_listening(&self) {
+        {
+            let state = &mut *self.ivars().state.borrow_mut();
+            if state.run.is_some() {
+                return;
+            }
+            match Run::start(self.ivars().paths.clone()) {
+                Ok(run) => {
+                    state.run = Some((run, AwakeToken::take()));
+                    state.model.run_started();
+                }
+                Err(e) => state
+                    .model
+                    .run_ended(RunEnd::Failed(format!("Could not start the recorder: {e}"))),
+            }
+        }
+        self.paint();
+    }
+
+    fn stop_listening(&self) {
+        {
+            let state = &mut *self.ivars().state.borrow_mut();
+            if let Some((run, _)) = &state.run {
+                run.stop();
+                state.model.stop_requested();
+            }
+        }
+        self.paint();
+    }
+
+    /// Brings the model up to date with the run and the world, and the menu with the model.
+    fn catch_up(&self) {
+        {
+            let State { model, run, .. } = &mut *self.ivars().state.borrow_mut();
+            let now = Instant::now();
+            let ended = loop {
+                match run.as_ref().map(|(run, _)| run.poll()) {
+                    Some(Ok(Some(note))) => model.note(&note, now),
+                    Some(Err(Ended)) => break run.take(),
+                    Some(Ok(None)) | None => break None,
+                }
+            };
+            if let Some((run, _awake)) = ended {
+                model.run_ended(run.outcome());
+            }
+            // Asked only while the menu is naming another recorder, and never taking the lock.
+            if model.lock_is_taken() && RecordLock::probe(&self.ivars().paths) == LockState::Free {
+                model.lock_free();
+            }
+        }
+        self.paint();
+    }
+
+    /// Puts the model on screen, if it would look any different.
+    fn paint(&self) {
+        let Some(ui) = self.ivars().ui.get() else {
+            return;
+        };
+        let (view, icon_changed) = {
+            let state = &mut *self.ivars().state.borrow_mut();
+            let view = state.model.view(Instant::now());
+            let before = state.painted.replace(view.clone());
+            if before.as_ref() == Some(&view) {
+                return;
+            }
+            (view.clone(), before.map(|b| b.icon) != Some(view.icon))
+        };
+
+        ui.headline.setTitle(&NSString::from_str(&view.headline));
+        ui.detail.setHidden(view.detail.is_none());
+        ui.detail
+            .setTitle(&NSString::from_str(view.detail.as_deref().unwrap_or("")));
+        ui.start_stop
+            .setTitle(&NSString::from_str(view.start_stop.label()));
+        ui.start_stop.setEnabled(view.start_stop_enabled);
+        ui.stop_recording.setEnabled(view.stop_recording_enabled);
+        if icon_changed {
+            self.paint_icon(ui, view.icon);
+        }
+    }
+
+    fn paint_icon(&self, ui: &Ui, icon: Icon) {
+        let Some(button) = ui.status_item.button(self.mtm()) else {
+            return;
+        };
+        let (symbol, description) = match icon {
+            Icon::Off => ("mic.slash", "meethook, off"),
+            Icon::Listening => ("mic", "meethook, listening"),
+            Icon::Recording => ("record.circle.fill", "meethook, recording"),
+            Icon::Busy => ("hourglass", "meethook, busy"),
+        };
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(symbol),
+            Some(&NSString::from_str(description)),
+        );
+        // Words are the fallback for a symbol this macOS lacks: an item with neither would be
+        // invisible, and there would be no way to quit.
+        let title = if image.is_some() { "" } else { description };
+        if let Some(image) = &image {
+            image.setTemplate(true);
+        }
+        button.setImage(image.as_deref());
+        button.setTitle(&NSString::from_str(title));
+    }
+
+    fn build_ui(&self) -> Ui {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        // The model decides what is enabled, not the responder chain.
+        menu.setAutoenablesItems(false);
+
+        let label = || {
+            let item = self.item("", None, "");
+            item.setEnabled(false);
+            item
+        };
+        let ui = Ui {
+            status_item: NSStatusBar::systemStatusBar()
+                .statusItemWithLength(NSVariableStatusItemLength),
+            headline: label(),
+            detail: label(),
+            start_stop: self.item("", Some(sel!(startOrStop:)), ""),
+            stop_recording: self.item("Stop This Recording", Some(sel!(stopRecording:)), ""),
+        };
+        let quit = self.item("Quit meethook", Some(sel!(quit:)), "q");
+
+        menu.addItem(&ui.headline);
+        menu.addItem(&ui.detail);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&ui.start_stop);
+        menu.addItem(&ui.stop_recording);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&quit);
+        ui.status_item.setMenu(Some(&menu));
+        ui
+    }
+
+    fn item(&self, title: &str, action: Option<Sel>, key: &str) -> Retained<NSMenuItem> {
+        // SAFETY: every action passed here is defined on this class and takes the one argument
+        // an action takes. The menu holds its target weakly, and the delegate outlives it.
+        unsafe {
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(self.mtm()),
+                &NSString::from_str(title),
+                action,
+                &NSString::from_str(key),
+            );
+            item.setTarget(Some(self));
+            item
+        }
+    }
+
+    fn start_ticking(&self) {
+        // SAFETY: `tick:` is defined on this class and takes the timer. The timer lives as long
+        // as the process, and so does the delegate it retains.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
+                TICK_SECS,
+                self,
+                sel!(tick:),
+                None,
+                true,
+            );
+            NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        }
+    }
+}
+
+/// Keeps App Nap off this process for as long as it lives, without keeping the Mac awake.
+struct AwakeToken(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl AwakeToken {
+    fn take() -> Self {
+        AwakeToken(
+            NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                ns_string!("Listening for calls"),
+            ),
+        )
+    }
+}
+
+impl Drop for AwakeToken {
+    fn drop(&mut self) {
+        // SAFETY: the token came from `beginActivityWithOptions:reason:`, and ends once.
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
+}

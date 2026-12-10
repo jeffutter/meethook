@@ -4,10 +4,10 @@ The workspace builds and tests on Linux (x86_64), and `meethook transcribe` runs
 end-to-end there on CPU Whisper (whisper.cpp) and CPU ONNX Runtime. What does not
 come along:
 
-- **`record`** exists only on macOS. The `meethook-record` crate is pure Apple
+- **`record`** and **`menubar`** exist only on macOS. The `meethook-record` crate is pure Apple
   frameworks (ScreenCaptureKit, EventKit, ...) and lives in its own standalone
   workspace; the binary pulls it in through a target-gated dependency, so on Linux
-  the subcommand simply does not exist, `record.lock` is never written here, and
+  the subcommands simply do not exist, `record.lock` is never written here, and
   `meethook sessions` -- which still asks the kernel about that lock -- hedges the
   way the report does on macOS when the filesystem will not answer it, Linux
   spelling that refusal `ENOLCK` where macOS spells it `EINVAL`.

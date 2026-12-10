@@ -45,8 +45,6 @@ use meethook_enroll::{MeetingLabel, MeetingOffer};
 // The single-instance guard is taken by `with_record_lock` alone, which needs no microphone and
 // so compiles for tests everywhere, like the `refusal` that names a holder it lost to.
 #[cfg(any(target_os = "macos", test))]
-use anyhow::bail;
-#[cfg(any(target_os = "macos", test))]
 use meethook_session::Holder;
 #[cfg(any(target_os = "macos", test))]
 use meethook_session::Paths;
@@ -1044,6 +1042,27 @@ impl Capture for SessionCapture<'_> {
     }
 }
 
+/// Why [`with_record_lock`] ran nothing: another process is recording into this data directory.
+///
+/// A type rather than a bare message so the menu bar can tell this apart from a run that failed,
+/// and say it in its own few words. The command line prints it, and gets [`refusal`]'s text.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug)]
+pub(crate) struct LockTaken {
+    pub holder: Holder,
+    message: String,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl fmt::Display for LockTaken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl std::error::Error for LockTaken {}
+
 /// Runs `body` as the only recorder of this data directory, and releases that claim when it
 /// returns, whichever way it returns.
 ///
@@ -1070,7 +1089,13 @@ pub(crate) fn with_record_lock<T>(paths: &Paths, body: impl FnOnce() -> Result<T
     // Named, never `_`: releasing is dropping it, and a bare underscore would drop it here.
     let _lock = match RecordLock::acquire(paths)? {
         Acquisition::Held(lock) => lock,
-        Acquisition::Taken(holder) => bail!("{}", refusal(paths, &holder)),
+        Acquisition::Taken(holder) => {
+            return Err(LockTaken {
+                message: refusal(paths, &holder),
+                holder,
+            }
+            .into());
+        }
     };
     body()
 }
@@ -1776,10 +1801,10 @@ mod tests {
     };
 
     use super::{
-        Capture, DEVICE_CHANGED, Event, Events, HandLabel, MIC_STALLED, Narration, Note, Offered,
-        Outcome, Plain, Presenter, Reporter, Timing, WATCHING, await_end, meeting_clause_line,
-        mic_line, presenter, record_loop, recorded_lines, refusal, session_dir_line,
-        session_id_line, speaker_line, with_record_lock,
+        Capture, DEVICE_CHANGED, Event, Events, HandLabel, LockTaken, MIC_STALLED, Narration, Note,
+        Offered, Outcome, Plain, Presenter, Reporter, Timing, WATCHING, await_end,
+        meeting_clause_line, mic_line, presenter, record_loop, recorded_lines, refusal,
+        session_dir_line, session_id_line, speaker_line, with_record_lock,
     };
 
     /// A reporter that records nothing.
@@ -2474,6 +2499,20 @@ mod tests {
 
         assert!(failed.is_err());
         assert_eq!(RecordLock::probe(&paths), LockState::Free);
+    }
+
+    /// The menu bar tells a held lock apart from every other failure by this type; the command
+    /// line prints it, and must keep printing the refusal.
+    #[test]
+    fn losing_the_lock_is_a_typed_error_that_prints_the_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::new(root.path());
+
+        let error = with_record_lock(&paths, || with_record_lock(&paths, || Ok(()))).unwrap_err();
+
+        let taken = error.downcast_ref::<LockTaken>().expect("a LockTaken");
+        assert_eq!(taken.holder.pid, Some(std::process::id()));
+        assert_eq!(error.to_string(), refusal(&paths, &taken.holder));
     }
 
     /// A device-state blip shorter than the grace period is one session, not two -- the same

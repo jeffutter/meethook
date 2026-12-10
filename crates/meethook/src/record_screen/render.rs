@@ -23,7 +23,7 @@ use crate::record::{
     MEETING_CLEARED_CLAUSE, NO_ROSTER, meeting_clause_line, meeting_cleared_line, mic_line,
     session_id_line, speaker_line,
 };
-use crate::record_status::Phase;
+use crate::record_status::{Phase, format_elapsed};
 use crate::tui_kit::{HelpOverlay, footer_height, render_footer};
 use meethook_session::AttendeeStatus;
 
@@ -291,21 +291,6 @@ fn status_line(state: &State, elapsed: Option<Duration>) -> Line<'_> {
             Line::from(spans)
         }
         Phase::Finalizing => Line::from(Span::raw("finalizing the session").yellow()),
-    }
-}
-
-/// `mm:ss` under an hour, `h:mm:ss` beyond it: a meeting-length clock, not a stopwatch.
-fn format_elapsed(elapsed: Duration) -> String {
-    let secs = elapsed.as_secs();
-    if secs >= 3600 {
-        format!(
-            "{:01}:{:02}:{:02}",
-            secs / 3600,
-            (secs % 3600) / 60,
-            secs % 60
-        )
-    } else {
-        format!("{:02}:{:02}", secs / 60, secs % 60)
     }
 }
 
@@ -760,14 +745,6 @@ mod tests {
         let painted = painted(80, 24, &state, None).join("\n");
         assert!(painted.contains("recorded 20260809-050900"), "{painted}");
         assert!(painted.contains("watching"), "{painted}");
-    }
-
-    /// The clock formats as a meeting length, not a stopwatch.
-    #[test]
-    fn the_clock_reads_as_a_meeting_length() {
-        assert_eq!(format_elapsed(Duration::from_secs(5)), "00:05");
-        assert_eq!(format_elapsed(Duration::from_secs(3600)), "1:00:00");
-        assert_eq!(format_elapsed(Duration::from_secs(3661)), "1:01:01");
     }
 
     /// The scoped invariant on the finished-session surface: the roster pane is dead here

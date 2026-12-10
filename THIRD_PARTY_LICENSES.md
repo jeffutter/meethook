@@ -10609,6 +10609,7 @@ Used by:
 - mlx-internal-macros 0.34.0 (https://github.com/oxiglade/mlx-rs)
 - mlx-macros 0.34.0 (https://github.com/oxiglade/mlx-rs)
 - mlx-rs 0.34.0 (https://github.com/oxiglade/mlx-rs)
+- objc2-app-kit 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2-audio-toolbox 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2-av-foundation 0.3.2 (https://github.com/madsmtm/objc2)
 - objc2-avf-audio 0.3.2 (https://github.com/madsmtm/objc2)

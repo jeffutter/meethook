@@ -12,6 +12,8 @@
 //! Every sentence here comes off the composers in `crate::record`, verbatim. A presenter may lay
 //! one out; neither it nor this type invents one.
 
+use std::time::Duration;
+
 use meethook_enroll::{MeetingLabel, MeetingOffer};
 use meethook_session::SessionId;
 
@@ -273,6 +275,21 @@ impl RunStatus {
     }
 }
 
+/// `mm:ss` under an hour, `h:mm:ss` beyond it: a meeting-length clock, not a stopwatch.
+pub(crate) fn format_elapsed(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs >= 3600 {
+        format!(
+            "{:01}:{:02}:{:02}",
+            secs / 3600,
+            (secs % 3600) / 60,
+            secs % 60
+        )
+    } else {
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+}
+
 /// Notes the way the loop says them, for the tests of everything that folds them.
 #[cfg(test)]
 pub(crate) mod fixtures {
@@ -336,6 +353,14 @@ mod tests {
     use super::*;
     use crate::record::{meeting_clause_line, session_id_line};
     use meethook_session::{Meeting, MeetingFit};
+
+    /// The clock formats as a meeting length, not a stopwatch.
+    #[test]
+    fn the_clock_reads_as_a_meeting_length() {
+        assert_eq!(format_elapsed(Duration::from_secs(5)), "00:05");
+        assert_eq!(format_elapsed(Duration::from_secs(3600)), "1:00:00");
+        assert_eq!(format_elapsed(Duration::from_secs(3661)), "1:01:01");
+    }
 
     /// Feeds a note sequence the way the loop produces one, and asserts the phase walk.
     #[test]

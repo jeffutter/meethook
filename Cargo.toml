@@ -300,3 +300,25 @@ sonora = "~0.3"
 # depends on -- same version, same single feature -- and that is already in the tree via
 # meethook-record, so this line adds no crates and no extra compilation.
 objc2-metal = { version = "0.3", default-features = false, features = ["MTLDevice"] }
+# The menu bar app (`meethook menubar`), in the same binding family as meethook-record, whose tree
+# already holds objc2 and objc2-foundation. AppKit's default features are the whole framework, so
+# only the classes a status item and its menu touch are listed.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "NSApplication",
+  "NSButton",
+  "NSCell",
+  "NSControl",
+  "NSImage",
+  "NSMenu",
+  "NSMenuItem",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSStatusBar",
+  "NSStatusBarButton",
+  "NSStatusItem",
+  "NSView",
+  "objc2-core-foundation",
+  "std",
+] }

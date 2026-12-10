@@ -243,6 +243,23 @@ indefinitely, and nothing in the recording itself will end it. Ending one is som
 `s` in the full-screen UI closes that session and leaves the watcher watching, and a signal to the
 run finalizes and quits.
 
+### `meethook menubar`
+
+*macOS only.* The same recorder as `meethook record`, shown as a menu bar item instead of in a
+terminal. It starts listening when it launches, and the menu shows whether it is off, listening,
+recording (with a clock) or finalizing:
+
+- **Stop Listening** finalizes any recording under way and stops watching the microphone; **Start
+  Listening** starts again.
+- **Stop This Recording** ends the current session and goes back to listening, like `s` in the
+  full-screen UI.
+- **Quit** finalizes a recording first. So do logging out, and Ctrl-C in the terminal it was
+  started from.
+
+Only one recorder can use a data directory at a time. If another one has it, the menu says so, and
+Start Listening works again once that one has quit. Permissions are the terminal's, as with
+`record`.
+
 ### `meethook transcribe [SESSION_ID...]`
 
 Transcribes recorded sessions: an AEC pre-pass, voice-activity detection, diarization, speaker

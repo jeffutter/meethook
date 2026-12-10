@@ -1,7 +1,7 @@
 //! The `meethook` CLI.
 //!
-//! One binary, seven subcommands on macOS, six off it (`record` needs the Apple capture
-//! frameworks and does not exist elsewhere; see the target gate below). The spec describes
+//! One binary, nine subcommands on macOS, seven off it (`record` and `menubar` need the Apple
+//! frameworks and do not exist elsewhere; see the target gates below). The spec describes
 //! `record` and `transcribe` as "two binaries" meaning they share no process, no IPC, and no
 //! state -- only the on-disk session contract. Subcommands preserve that: everything below
 //! talks to [`meethook_session`] and to nothing else.
@@ -9,6 +9,9 @@
 mod clips;
 mod commands;
 mod headless;
+// What the menu shows is plain Rust, so its tests run everywhere; the AppKit half is gated inside.
+#[cfg(any(target_os = "macos", test))]
+mod menubar;
 mod record;
 // Off macOS the whole interface would reference the record crate's types through a dependency
 // that does not compile there; under `test` it stays, because its state and render halves are
@@ -251,6 +254,16 @@ enum Command {
         #[arg(long)]
         plain: bool,
     },
+
+    /// Record meetings from the menu bar
+    ///
+    /// Does what `record` does, shown as a menu bar item instead of in a terminal: it starts
+    /// listening at once, and its menu stops and starts listening, ends the recording under
+    /// way, and quits. Quitting or logging out finalizes a recording first.
+    ///
+    /// macOS only, like `record`.
+    #[cfg(target_os = "macos")]
+    Menubar,
 
     /// Transcribe recorded sessions
     ///
@@ -566,6 +579,8 @@ fn main() -> Result<()> {
     match cli.command {
         #[cfg(target_os = "macos")]
         Command::Record { plain } => record::record(&paths, plain),
+        #[cfg(target_os = "macos")]
+        Command::Menubar => menubar::menubar(paths),
         Command::Transcribe {
             session_ids,
             force,
@@ -902,6 +917,17 @@ mod tests {
             "record",
             "--plain"
         ]));
+    }
+
+    /// `menubar` takes the data directory like every other command, and nothing else.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn menubar_takes_only_the_global_options() {
+        let parsed =
+            Cli::try_parse_from(["meethook", "menubar", "--root", "/tmp/scratch"]).unwrap();
+        assert!(matches!(parsed.command, Command::Menubar));
+        assert_eq!(parsed.root, Some(PathBuf::from("/tmp/scratch")));
+        assert!(Cli::try_parse_from(["meethook", "menubar", "extra"]).is_err());
     }
 
     /// Typing the least still means exactly what it meant before `--plain` existed. Every
