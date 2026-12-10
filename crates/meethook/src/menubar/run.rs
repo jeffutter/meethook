@@ -82,12 +82,17 @@ impl Run {
     pub fn outcome(self) -> RunEnd {
         match self.worker.join() {
             Ok(Ok(())) => RunEnd::Clean,
-            Ok(Err(error)) => match error.downcast_ref::<LockTaken>() {
-                Some(taken) => RunEnd::LockTaken {
-                    pid: taken.holder.pid,
-                },
-                None => RunEnd::Failed(format!("{error:#}")),
-            },
+            Ok(Err(error)) => {
+                if let Some(meethook_record::Error::Permissions(missing)) = error.downcast_ref() {
+                    RunEnd::Permissions(*missing)
+                } else if let Some(taken) = error.downcast_ref::<LockTaken>() {
+                    RunEnd::LockTaken {
+                        pid: taken.holder.pid,
+                    }
+                } else {
+                    RunEnd::Failed(format!("{error:#}"))
+                }
+            }
             Err(_panic) => RunEnd::Failed("The recorder crashed".to_owned()),
         }
     }

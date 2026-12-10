@@ -27,13 +27,14 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu,
-    NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
 };
 use objc2_foundation::{
     NSActivityOptions, NSArray, NSNotification, NSObject, NSProcessInfo, NSRunLoop,
-    NSRunLoopCommonModes, NSString, NSTimer, ns_string,
+    NSRunLoopCommonModes, NSString, NSTimer, NSURL, ns_string,
 };
 
+use super::log;
 use super::model::{Icon, MeetingView, MenuModel, MenuView, RunEnd};
 use super::run::{Ended, Run};
 
@@ -85,6 +86,12 @@ struct Ui {
     status_item: Retained<NSStatusItem>,
     headline: Retained<NSMenuItem>,
     detail: Retained<NSMenuItem>,
+    /// What to do about a missing grant.
+    hint: Retained<NSMenuItem>,
+    open_settings: Retained<NSMenuItem>,
+    /// The latest start or finish failure.
+    trouble: Retained<NSMenuItem>,
+    overrun: Retained<NSMenuItem>,
     start_stop: Retained<NSMenuItem>,
     stop_recording: Retained<NSMenuItem>,
     /// What is attached, a disabled label.
@@ -220,6 +227,30 @@ define_class!(
             }
         }
 
+        #[unsafe(method(openSettings:))]
+        fn open_settings(&self, _: Option<&AnyObject>) {
+            // Decide under the borrow, then let it go before calling out.
+            let pane = self
+                .ivars()
+                .state
+                .borrow()
+                .painted
+                .as_ref()
+                .and_then(|view| view.settings_pane);
+            if let Some(pane) = pane {
+                open_url(NSURL::URLWithString(&NSString::from_str(pane.url())));
+            }
+        }
+
+        #[unsafe(method(openLog:))]
+        fn open_log(&self, _: Option<&AnyObject>) {
+            if let Some(path) = log::ensure() {
+                open_url(Some(NSURL::fileURLWithPath(&NSString::from_str(
+                    &path.to_string_lossy(),
+                ))));
+            }
+        }
+
         #[unsafe(method(quit:))]
         fn quit(&self, _: Option<&AnyObject>) {
             // A signal and a click can both ask; one wait is enough.
@@ -257,9 +288,11 @@ impl Delegate {
                     state.run = Some((run, AwakeToken::take()));
                     state.model.run_started();
                 }
-                Err(e) => state
-                    .model
-                    .run_ended(RunEnd::Failed(format!("Could not start the recorder: {e}"))),
+                Err(e) => {
+                    let end = RunEnd::Failed(format!("Could not start the recorder: {e}"));
+                    log_end(&end);
+                    state.model.run_ended(end);
+                }
             }
         }
         self.paint();
@@ -283,13 +316,20 @@ impl Delegate {
             let now = Instant::now();
             let ended = loop {
                 match run.as_ref().map(|(run, _)| run.poll()) {
-                    Some(Ok(Some(note))) => model.note(&note, now),
+                    Some(Ok(Some(note))) => {
+                        if let Some(line) = log::note_line(&note) {
+                            log::append(&line);
+                        }
+                        model.note(&note, now);
+                    }
                     Some(Err(Ended)) => break run.take(),
                     Some(Ok(None)) | None => break None,
                 }
             };
             if let Some((run, _awake)) = ended {
-                model.run_ended(run.outcome());
+                let end = run.outcome();
+                log_end(&end);
+                model.run_ended(end);
             }
             // Asked only while the menu is naming another recorder, and never taking the lock.
             if model.lock_is_taken() && RecordLock::probe(&self.ivars().paths) == LockState::Free {
@@ -323,6 +363,15 @@ impl Delegate {
         ui.detail.setHidden(view.detail.is_none());
         ui.detail
             .setTitle(&NSString::from_str(view.detail.as_deref().unwrap_or("")));
+        for (item, text) in [
+            (&ui.hint, view.hint.as_deref()),
+            (&ui.trouble, view.trouble.as_deref()),
+            (&ui.overrun, view.overrun.as_deref()),
+        ] {
+            item.setHidden(text.is_none());
+            item.setTitle(&NSString::from_str(text.unwrap_or("")));
+        }
+        ui.open_settings.setHidden(view.settings_pane.is_none());
         ui.start_stop
             .setTitle(&NSString::from_str(view.start_stop.label()));
         ui.start_stop.setEnabled(view.start_stop_enabled);
@@ -409,19 +458,37 @@ impl Delegate {
                 .statusItemWithLength(NSVariableStatusItemLength),
             headline: label(),
             detail: label(),
+            hint: label(),
+            open_settings: self.item("Open System Settings...", Some(sel!(openSettings:)), ""),
+            trouble: label(),
+            overrun: label(),
             start_stop: self.item("", Some(sel!(startOrStop:)), ""),
             stop_recording: self.item("Stop This Recording", Some(sel!(stopRecording:)), ""),
             meeting_line: label(),
             meeting_menu: self.item("Change Meeting", None, ""),
             meeting_sep: NSMenuItem::separatorItem(mtm),
         };
-        for item in [&ui.meeting_line, &ui.meeting_menu, &ui.meeting_sep] {
+        for item in [
+            &ui.meeting_line,
+            &ui.meeting_menu,
+            &ui.meeting_sep,
+            &ui.detail,
+            &ui.hint,
+            &ui.open_settings,
+            &ui.trouble,
+            &ui.overrun,
+        ] {
             item.setHidden(true);
         }
+        let open_log = self.item("Open Log", Some(sel!(openLog:)), "");
         let quit = self.item("Quit meethook", Some(sel!(quit:)), "q");
 
         menu.addItem(&ui.headline);
         menu.addItem(&ui.detail);
+        menu.addItem(&ui.hint);
+        menu.addItem(&ui.open_settings);
+        menu.addItem(&ui.trouble);
+        menu.addItem(&ui.overrun);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&ui.start_stop);
         menu.addItem(&ui.stop_recording);
@@ -429,6 +496,7 @@ impl Delegate {
         menu.addItem(&ui.meeting_line);
         menu.addItem(&ui.meeting_menu);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&open_log);
         menu.addItem(&quit);
         ui.status_item.setMenu(Some(&menu));
         ui
@@ -462,6 +530,20 @@ impl Delegate {
             );
             NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
         }
+    }
+}
+
+/// Writes how a run ended to the log, if it ended in anything worth saying.
+fn log_end(end: &RunEnd) {
+    if let Some(line) = log::end_line(end) {
+        log::append(&line);
+    }
+}
+
+/// Hands a URL to the system: a Settings pane, or the log file in whatever opens it.
+fn open_url(url: Option<Retained<NSURL>>) {
+    if let Some(url) = url {
+        NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }
 

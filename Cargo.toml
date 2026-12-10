@@ -319,6 +319,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSStatusBarButton",
   "NSStatusItem",
   "NSView",
+  "NSWorkspace",
   "objc2-core-foundation",
   "std",
 ] }

@@ -9,7 +9,9 @@
 
 use std::time::Instant;
 
-use crate::record::{MEETING_CLEARED_CLAUSE, Note};
+use meethook_record::MissingPermissions;
+
+use crate::record::{MEETING_CLEARED_CLAUSE, Note, OVERRUN_GRACE, overrun_figure};
 use crate::record_status::{Phase, RunStatus, format_elapsed};
 
 /// How a run ended.
@@ -19,9 +21,34 @@ pub(crate) enum RunEnd {
     Clean,
     /// It never began: another process is recording into this data directory.
     LockTaken { pid: Option<u32> },
+    /// It never began: macOS has not granted what recording needs.
+    Permissions(MissingPermissions),
     /// It could not start, or it broke.
     Failed(String),
 }
+
+/// Which System Settings pane a missing grant is fixed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pane {
+    ScreenRecording,
+    Microphone,
+}
+
+impl Pane {
+    pub fn url(self) -> &'static str {
+        match self {
+            Pane::ScreenRecording => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            Pane::Microphone => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+            }
+        }
+    }
+}
+
+/// The longest one-line problem the menu shows, in characters.
+const PROBLEM_CHARS: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Icon {
@@ -37,6 +64,15 @@ pub(crate) struct MenuView {
     pub headline: String,
     /// Why nothing is being listened for, when that was not the user's choice.
     pub detail: Option<String>,
+    /// What to do about a missing grant, under `detail`.
+    pub hint: Option<String>,
+    /// The pane "Open System Settings" opens: set exactly when a grant is missing.
+    pub settings_pane: Option<Pane>,
+    /// The latest start or finish failure, in one line. Outlives the run that had it, until the
+    /// next run starts.
+    pub trouble: Option<String>,
+    /// That the live session is past its meeting's end, and by how much.
+    pub overrun: Option<String>,
     pub icon: Icon,
     pub start_stop: StartStop,
     pub start_stop_enabled: bool,
@@ -117,17 +153,21 @@ struct Live {
 
 pub(crate) struct MenuModel {
     run: RunState,
+    /// The latest failure note of this run or the last, see [`MenuView::trouble`].
+    trouble: Option<String>,
 }
 
 impl MenuModel {
     pub fn new() -> Self {
         MenuModel {
             run: RunState::Off(RunEnd::Clean),
+            trouble: None,
         }
     }
 
     pub fn run_started(&mut self) {
         self.run = RunState::On(Box::default());
+        self.trouble = None;
     }
 
     /// The run said something.
@@ -136,7 +176,13 @@ impl MenuModel {
             return;
         };
         live.heard = true;
+        let held = live.status.trouble.len();
         live.status.apply(note);
+        if live.status.trouble.len() > held
+            && let Some(line) = live.status.trouble.last().and_then(|t| t.lines().next())
+        {
+            self.trouble = Some(shorten(line, PROBLEM_CHARS));
+        }
         if matches!(note, Note::SessionStarted { .. }) {
             live.recording_since = Some(now);
         }
@@ -174,6 +220,11 @@ impl MenuModel {
     }
 
     pub fn view(&self, now: Instant) -> MenuView {
+        self.view_at(now, jiff::Timestamp::now())
+    }
+
+    /// [`MenuModel::view`] with the wall clock given, which the overrun is measured against.
+    pub fn view_at(&self, now: Instant, wall: jiff::Timestamp) -> MenuView {
         match &self.run {
             RunState::Off(end) => MenuView {
                 headline: "Off".to_owned(),
@@ -187,7 +238,19 @@ impl MenuModel {
                     }
                     // The errors a run starts with are paragraphs; their first line is the what.
                     RunEnd::Failed(message) => message.lines().next().map(str::to_owned),
+                    RunEnd::Permissions(missing) => Some(permissions_detail(*missing)),
                 },
+                hint: matches!(end, RunEnd::Permissions(_)).then(|| PERMISSIONS_HINT.to_owned()),
+                settings_pane: match end {
+                    RunEnd::Permissions(missing) => Some(if missing.screen_recording {
+                        Pane::ScreenRecording
+                    } else {
+                        Pane::Microphone
+                    }),
+                    _ => None,
+                },
+                trouble: self.trouble.clone(),
+                overrun: None,
                 icon: Icon::Off,
                 start_stop: StartStop::Start,
                 start_stop_enabled: true,
@@ -199,6 +262,10 @@ impl MenuModel {
                 MenuView {
                     headline,
                     detail: None,
+                    hint: None,
+                    settings_pane: None,
+                    trouble: self.trouble.clone(),
+                    overrun: live.overrun_line(wall),
                     icon,
                     start_stop: StartStop::Stop,
                     start_stop_enabled: !live.stopping,
@@ -210,7 +277,39 @@ impl MenuModel {
     }
 }
 
+/// What the menu says is missing. The CLI's own sentence tells the user to grant their terminal,
+/// which is wrong for the app, so the menu has words of its own.
+fn permissions_detail(missing: MissingPermissions) -> String {
+    let mut needs = Vec::new();
+    if missing.screen_recording {
+        needs.push("Screen & System Audio Recording");
+    }
+    if missing.microphone {
+        needs.push("Microphone");
+    }
+    format!("Meethook needs {}", needs.join(" and "))
+}
+
+/// macOS often applies a Screen Recording grant only to a process started after it, so the way
+/// out is stated rather than a live re-check promised.
+const PERMISSIONS_HINT: &str =
+    "Grant Meethook, then Start Listening. Still failing? Quit and reopen Meethook.";
+
 impl Live {
+    /// The overrun, by title only: holders have no place in the menu.
+    fn overrun_line(&self, wall: jiff::Timestamp) -> Option<String> {
+        if self.stopping || self.status.phase != Phase::Recording {
+            return None;
+        }
+        let view = self.status.overrun.as_ref()?;
+        let over = meethook_session::overrun_past(view.end, wall, OVERRUN_GRACE)?;
+        Some(format!(
+            "Recording is {} past the end of {} (does not stop on its own)",
+            overrun_figure(over),
+            shorten(&view.title, TITLE_CHARS),
+        ))
+    }
+
     /// The meeting section: empty unless a session is recording and the run is not stopping.
     fn meeting_view(&self) -> MeetingView {
         let status = &self.status;
@@ -657,5 +756,104 @@ mod tests {
         let title = &m.view(t).meeting.offers[0].title;
         assert_eq!(title.chars().count(), TITLE_CHARS);
         assert!(title.ends_with('…'));
+    }
+
+    fn missing(screen_recording: bool, microphone: bool) -> RunEnd {
+        RunEnd::Permissions(MissingPermissions {
+            screen_recording,
+            microphone,
+        })
+    }
+
+    /// A missing grant is named, said to be Meethook's (not a terminal's), and pointed at the
+    /// pane that fixes it; Start stays available for the retry, and the retry starts clean.
+    #[test]
+    fn a_missing_grant_is_named_and_its_pane_offered() {
+        let t = Instant::now();
+        let mut m = running(&[], t);
+        m.run_ended(missing(false, true));
+        let view = m.view(t);
+        assert_eq!(view.detail.as_deref(), Some("Meethook needs Microphone"));
+        assert_eq!(view.settings_pane, Some(Pane::Microphone));
+        assert!(view.start_stop_enabled);
+        let hint = view.hint.unwrap();
+        assert!(
+            hint.contains("Meethook") && hint.contains("reopen"),
+            "{hint}"
+        );
+        assert!(!hint.to_lowercase().contains("terminal"));
+
+        m.run_ended(missing(true, true));
+        let view = m.view(t);
+        assert_eq!(
+            view.detail.as_deref(),
+            Some("Meethook needs Screen & System Audio Recording and Microphone")
+        );
+        assert_eq!(view.settings_pane, Some(Pane::ScreenRecording));
+        assert!(
+            Pane::ScreenRecording
+                .url()
+                .ends_with("Privacy_ScreenCapture")
+        );
+        assert!(Pane::Microphone.url().ends_with("Privacy_Microphone"));
+
+        m.run_started();
+        let view = m.view(t);
+        assert_eq!(
+            (view.detail, view.hint, view.settings_pane),
+            (None, None, None)
+        );
+    }
+
+    /// The CLI's wording is the CLI's: the menu's own words do not change it.
+    #[test]
+    fn the_cli_permission_message_still_names_the_terminal() {
+        let text = MissingPermissions {
+            screen_recording: true,
+            microphone: true,
+        }
+        .to_string();
+        assert!(text.contains("terminal application"), "{text}");
+    }
+
+    /// A failure shows in the menu, stays after the run ends, and is gone with the next run.
+    #[test]
+    fn a_failure_is_shown_and_outlives_its_run() {
+        let t = Instant::now();
+        let mut m = running(&[Note::Watching], t);
+        m.note(
+            &Note::BeginFailed("no input device\nmore detail".to_owned()),
+            t,
+        );
+        assert_eq!(m.view(t).trouble.as_deref(), Some("no input device"));
+        m.note(&Note::FinishFailed("x".repeat(300)), t);
+        let shown = m.view(t).trouble.unwrap();
+        assert_eq!(shown.chars().count(), PROBLEM_CHARS);
+
+        m.run_ended(RunEnd::Clean);
+        assert!(m.view(t).trouble.is_some());
+        m.run_started();
+        assert_eq!(m.view(t).trouble, None);
+    }
+
+    #[test]
+    fn an_overrun_is_stated_by_title_only_and_ends_with_its_session() {
+        let t = Instant::now();
+        let end: jiff::Timestamp = "2026-08-15T10:00:00Z".parse().unwrap();
+        let mut m = recording(&[Note::Overrun {
+            title: "Planning".to_owned(),
+            end,
+            over: Duration::from_secs(600),
+            holders: vec![],
+        }]);
+        let early = end + jiff::SignedDuration::from_secs(30);
+        assert_eq!(m.view_at(t, early).overrun, None, "inside the grace");
+        let late = end + jiff::SignedDuration::from_secs(600);
+        assert_eq!(
+            m.view_at(t, late).overrun.as_deref(),
+            Some("Recording is 10m past the end of Planning (does not stop on its own)")
+        );
+        m.stop_requested();
+        assert_eq!(m.view_at(t, late).overrun, None);
     }
 }
