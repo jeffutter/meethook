@@ -38,8 +38,8 @@ pub struct SlotTurn {
 /// Merges and filters `segments` into turns, ordered by start then slot.
 ///
 /// Segments with no attribution (`speaker_id` below 1) or no length are ignored. Segments of
-/// one slot that overlap or sit within [`MERGE_GAP_S`] of each other become one turn, and the
-/// merge runs before the [`MIN_TURN_S`] filter so two short neighbours can survive together.
+/// one slot that overlap or sit within `MERGE_GAP_S` of each other become one turn, and the
+/// merge runs before the `MIN_TURN_S` filter so two short neighbours can survive together.
 pub fn slot_turns(segments: &[SpeakerSegment]) -> Vec<SlotTurn> {
     let mut rows: Vec<(usize, i64, i64)> = segments
         .iter()
