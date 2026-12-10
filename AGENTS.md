@@ -178,7 +178,10 @@ session directory.** That contract is the thing to understand before touching an
   (`ratatui`, under `src/screen/`) plus the `record` TUI (`src/record_screen/`), which is the
   screen presenter behind the same typed-note seam `record`'s line output prints through.
   `src/menubar/` (macOS) is the third presenter on it: `model` decides what the menu says with no
-  AppKit, `run` is the recorder on a worker thread, `shell` is AppKit on the main one.
+  AppKit, `run` is the recorder on a worker thread, `transcribe` is one `meethook transcribe
+  --json-progress` child (a process, not a thread, so a whisper.cpp crash in C code cannot end a
+  recording; the child ends when the app's stdin pipe closes, however the app died), `shell` is
+  AppKit on the main thread.
   `meethook` with no arguments on macOS runs `menubar`; that is what `Meethook.app` (the flake's
   `meethook-app` output) launches.
   Subcommand bodies in `commands.rs` are thin dispatch onto the library crates above.

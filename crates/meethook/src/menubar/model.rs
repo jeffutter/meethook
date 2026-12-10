@@ -7,12 +7,14 @@
 //! The run's own sentences (`Note::composed`, `RunStatus::notice`) are written for a terminal and
 //! mention Ctrl-C, so the menu has short words of its own.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use meethook_record::MissingPermissions;
 
 use crate::record::{MEETING_CLEARED_CLAUSE, Note, OVERRUN_GRACE, overrun_figure};
 use crate::record_status::{Phase, RunStatus, format_elapsed};
+
+use super::transcribe::{JobEnd, Progress};
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +80,64 @@ pub(crate) struct MenuView {
     pub start_stop_enabled: bool,
     pub stop_recording_enabled: bool,
     pub meeting: MeetingView,
+    pub transcribe: TranscribeView,
+}
+
+/// What the transcription part of the menu says. Independent of the recorder's part: a failed
+/// transcription never changes the headline, the icon or what Start/Stop does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TranscribeView {
+    /// "3 sessions to transcribe", "Nothing to transcribe".
+    pub pending_line: String,
+    /// The session, phase and percent of a running job.
+    pub progress_line: Option<String>,
+    /// How long ago a running job last said anything, once that is long enough to worry about.
+    pub stalled_line: Option<String>,
+    /// Why the last job did not finish.
+    pub failure_line: Option<String>,
+    /// Said when another meethook command holds the write lock.
+    pub lock_note: Option<String>,
+    pub action: TranscribeAction,
+    pub action_enabled: bool,
+    pub cancel_enabled: bool,
+    /// Whether a job is running, which is when Cancel is shown.
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranscribeAction {
+    Transcribe,
+    Retry,
+}
+
+impl TranscribeAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            TranscribeAction::Transcribe => "Transcribe Now",
+            TranscribeAction::Retry => "Retry Transcription",
+        }
+    }
+}
+
+/// How long a job may be silent before the menu says so. The child speaks at least every five
+/// seconds while it works (`meethook_transcribe::progress`), so six heartbeats is not a pause.
+const STALLED_AFTER: Duration = Duration::from_secs(30);
+
+/// Whether a transcription is under way. Separate from [`RunState`] on purpose.
+enum TranscribeState {
+    Idle,
+    Running(Box<TranscribeLive>),
+    Failed(String),
+}
+
+struct TranscribeLive {
+    /// `(index, total, id)` of the session being worked on.
+    session: Option<(usize, usize, String)>,
+    label: String,
+    percent: Option<u64>,
+    /// When the child last said anything, even a line this version cannot read.
+    last_heard: Instant,
+    cancelling: bool,
 }
 
 /// The longest title the menu shows whole, in characters.
@@ -155,6 +215,11 @@ pub(crate) struct MenuModel {
     run: RunState,
     /// The latest failure note of this run or the last, see [`MenuView::trouble`].
     trouble: Option<String>,
+    transcribe: TranscribeState,
+    /// How many sessions wait for a transcript.
+    pending: usize,
+    /// Another command holds the write lock: `Some(pid)` if it said who.
+    write_lock_held: Option<Option<u32>>,
 }
 
 impl MenuModel {
@@ -162,6 +227,138 @@ impl MenuModel {
         MenuModel {
             run: RunState::Off(RunEnd::Clean),
             trouble: None,
+            transcribe: TranscribeState::Idle,
+            pending: 0,
+            write_lock_held: None,
+        }
+    }
+
+    pub fn pending_counted(&mut self, pending: usize) {
+        self.pending = pending;
+    }
+
+    /// A transcription child was started.
+    pub fn transcribe_started(&mut self, now: Instant) {
+        self.transcribe = TranscribeState::Running(Box::new(TranscribeLive {
+            session: None,
+            label: String::new(),
+            percent: None,
+            last_heard: now,
+            cancelling: false,
+        }));
+        self.write_lock_held = None;
+    }
+
+    /// The child said something, at `now`.
+    pub fn transcribe_event(&mut self, progress: &Progress, now: Instant) {
+        let TranscribeState::Running(live) = &mut self.transcribe else {
+            return;
+        };
+        live.last_heard = now;
+        match progress {
+            Progress::SessionStarted { index, total, id } => {
+                live.session = Some((*index, *total, id.clone()));
+                live.label.clear();
+                live.percent = None;
+            }
+            Progress::Phase { label, percent } => {
+                live.label = label.clone();
+                live.percent = Some(*percent);
+            }
+            Progress::Download { name, done, total } => {
+                live.label = format!("downloading {name}");
+                live.percent = done
+                    .saturating_mul(100)
+                    .checked_div(*total)
+                    .map(|p| p.min(100));
+            }
+            Progress::SessionFinished
+            | Progress::SessionFailed { .. }
+            | Progress::SessionSkipped => {
+                live.label.clear();
+                live.percent = None;
+            }
+            Progress::RunFinished { .. } | Progress::RunFailed { .. } | Progress::Heard => {}
+        }
+    }
+
+    /// Cancel was clicked; the job ends when the shell has killed it.
+    pub fn transcribe_cancelling(&mut self) {
+        if let TranscribeState::Running(live) = &mut self.transcribe {
+            live.cancelling = true;
+        }
+    }
+
+    pub fn transcribe_ended(&mut self, end: JobEnd) {
+        self.transcribe = match end {
+            JobEnd::Finished { failed: 0, .. } | JobEnd::Cancelled => TranscribeState::Idle,
+            JobEnd::Finished { failed, .. } => TranscribeState::Failed(format!(
+                "{failed} {} failed to transcribe",
+                if failed == 1 { "session" } else { "sessions" }
+            )),
+            JobEnd::Failed(message) => TranscribeState::Failed(shorten(
+                message.lines().next().unwrap_or("Transcription failed"),
+                PROBLEM_CHARS,
+            )),
+        };
+    }
+
+    pub fn transcribe_running(&self) -> bool {
+        matches!(self.transcribe, TranscribeState::Running(_))
+    }
+
+    /// Another meethook command holds the write lock, so a transcription would be refused.
+    pub fn transcribe_lock_held(&mut self, pid: Option<u32>) {
+        self.write_lock_held = Some(pid);
+    }
+
+    pub fn transcribe_lock_free(&mut self) {
+        self.write_lock_held = None;
+    }
+
+    pub fn transcribe_view(&self, now: Instant) -> TranscribeView {
+        let pending_line = match self.pending {
+            0 => "Nothing to transcribe".to_owned(),
+            1 => "1 session to transcribe".to_owned(),
+            n => format!("{n} sessions to transcribe"),
+        };
+        let running = self.transcribe_running();
+        let lock_note = self
+            .write_lock_held
+            .filter(|_| !running)
+            .map(|pid| match pid {
+                Some(pid) => format!("Another meethook is writing (pid {pid})"),
+                None => "Another meethook is writing".to_owned(),
+            });
+        let (progress_line, stalled_line) = match &self.transcribe {
+            TranscribeState::Running(live) => {
+                let silent = now.saturating_duration_since(live.last_heard);
+                (
+                    Some(live.progress_line()),
+                    (silent > STALLED_AFTER)
+                        .then(|| format!("No news for {}", format_elapsed(silent))),
+                )
+            }
+            _ => (None, None),
+        };
+        let failed = matches!(self.transcribe, TranscribeState::Failed(_));
+        TranscribeView {
+            pending_line,
+            progress_line,
+            stalled_line,
+            failure_line: match &self.transcribe {
+                TranscribeState::Failed(message) => Some(message.clone()),
+                _ => None,
+            },
+            action: if failed {
+                TranscribeAction::Retry
+            } else {
+                TranscribeAction::Transcribe
+            },
+            action_enabled: !running && lock_note.is_none() && self.pending > 0,
+            cancel_enabled: matches!(&self.transcribe, TranscribeState::Running(l) if !l.cancelling),
+            lock_note,
+            running,
         }
     }
 
@@ -256,6 +453,7 @@ impl MenuModel {
                 start_stop_enabled: true,
                 stop_recording_enabled: false,
                 meeting: MeetingView::default(),
+                transcribe: self.transcribe_view(now),
             },
             RunState::On(live) => {
                 let (headline, icon) = live.headline(now);
@@ -271,6 +469,7 @@ impl MenuModel {
                     start_stop_enabled: !live.stopping,
                     stop_recording_enabled: !live.stopping && live.status.can_stop_session(),
                     meeting: live.meeting_view(),
+                    transcribe: self.transcribe_view(now),
                 }
             }
         }
@@ -294,6 +493,33 @@ fn permissions_detail(missing: MissingPermissions) -> String {
 /// out is stated rather than a live re-check promised.
 const PERMISSIONS_HINT: &str =
     "Grant Meethook, then Start Listening. Still failing? Quit and reopen Meethook.";
+
+impl TranscribeLive {
+    /// `[2/5] 20261123-115624 - Aligning - 42%`: session ids and phase labels only, nothing of
+    /// the meeting.
+    fn progress_line(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some((index, total, id)) = &self.session {
+            parts.push(format!("[{index}/{total}] {id}"));
+        }
+        if !self.label.is_empty() {
+            let mut chars = self.label.chars();
+            let label = chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default();
+            parts.push(shorten(&label, PROBLEM_CHARS));
+        }
+        if let Some(percent) = self.percent {
+            parts.push(format!("{percent}%"));
+        }
+        if parts.is_empty() {
+            "Starting...".to_owned()
+        } else {
+            parts.join(" - ")
+        }
+    }
+}
 
 impl Live {
     /// The overrun, by title only: holders have no place in the menu.
@@ -855,5 +1081,194 @@ mod tests {
         );
         m.stop_requested();
         assert_eq!(m.view_at(t, late).overrun, None);
+    }
+
+    fn transcribing(pending: usize, t: Instant) -> MenuModel {
+        let mut m = MenuModel::new();
+        m.pending_counted(pending);
+        m.transcribe_started(t);
+        m
+    }
+
+    #[test]
+    fn the_pending_count_is_stated_and_starting_needs_something_pending() {
+        let t = Instant::now();
+        let mut m = MenuModel::new();
+        let view = m.view(t).transcribe;
+        assert_eq!(view.pending_line, "Nothing to transcribe");
+        assert!(!view.action_enabled);
+
+        m.pending_counted(1);
+        assert_eq!(m.view(t).transcribe.pending_line, "1 session to transcribe");
+        m.pending_counted(3);
+        let view = m.view(t).transcribe;
+        assert_eq!(view.pending_line, "3 sessions to transcribe");
+        assert_eq!(view.action, TranscribeAction::Transcribe);
+        assert!(view.action_enabled && !view.running && !view.cancel_enabled);
+        assert_eq!(TranscribeAction::Transcribe.label(), "Transcribe Now");
+    }
+
+    #[test]
+    fn a_running_job_shows_its_session_phase_and_percent() {
+        let t = Instant::now();
+        let mut m = transcribing(5, t);
+        let view = m.view(t).transcribe;
+        assert_eq!(view.progress_line.as_deref(), Some("Starting..."));
+        assert!(view.running && view.cancel_enabled && !view.action_enabled);
+
+        m.transcribe_event(
+            &Progress::SessionStarted {
+                index: 2,
+                total: 5,
+                id: "20261123-115624".to_owned(),
+            },
+            t,
+        );
+        m.transcribe_event(
+            &Progress::Phase {
+                label: "aligning".to_owned(),
+                percent: 42,
+            },
+            t,
+        );
+        assert_eq!(
+            m.view(t).transcribe.progress_line.as_deref(),
+            Some("[2/5] 20261123-115624 - Aligning - 42%")
+        );
+
+        m.transcribe_event(
+            &Progress::Download {
+                name: "whisper".to_owned(),
+                done: 25,
+                total: 100,
+            },
+            t,
+        );
+        assert_eq!(
+            m.view(t).transcribe.progress_line.as_deref(),
+            Some("[2/5] 20261123-115624 - Downloading whisper - 25%")
+        );
+
+        m.transcribe_event(&Progress::SessionFinished, t);
+        assert_eq!(
+            m.view(t).transcribe.progress_line.as_deref(),
+            Some("[2/5] 20261123-115624")
+        );
+
+        m.transcribe_ended(JobEnd::Finished {
+            transcribed: 5,
+            skipped: 0,
+            failed: 0,
+        });
+        let view = m.view(t).transcribe;
+        assert_eq!((view.progress_line, view.failure_line), (None, None));
+        assert!(view.action_enabled);
+    }
+
+    #[test]
+    fn a_silent_job_says_how_long_ago_it_last_spoke_and_any_line_resets_that() {
+        let t = Instant::now();
+        let mut m = transcribing(1, t);
+        assert_eq!(m.view(after(t, 30)).transcribe.stalled_line, None);
+        assert_eq!(
+            m.view(after(t, 130)).transcribe.stalled_line.as_deref(),
+            Some("No news for 02:10")
+        );
+        m.transcribe_event(&Progress::Heard, after(t, 130));
+        assert_eq!(m.view(after(t, 131)).transcribe.stalled_line, None);
+    }
+
+    #[test]
+    fn a_failed_job_says_why_and_offers_retry_until_the_next_one_starts() {
+        let t = Instant::now();
+        let mut m = transcribing(2, t);
+        m.transcribe_ended(JobEnd::Failed(
+            "the transcriber crashed (signal 11)\nmore".to_owned(),
+        ));
+        let view = m.view(t).transcribe;
+        assert_eq!(
+            view.failure_line.as_deref(),
+            Some("the transcriber crashed (signal 11)")
+        );
+        assert_eq!(view.action, TranscribeAction::Retry);
+        assert_eq!(view.action.label(), "Retry Transcription");
+        assert!(view.action_enabled && view.progress_line.is_none());
+
+        m.transcribe_started(t);
+        let view = m.view(t).transcribe;
+        assert_eq!(view.failure_line, None);
+        assert_eq!(view.action, TranscribeAction::Transcribe);
+    }
+
+    #[test]
+    fn sessions_that_failed_inside_a_finished_run_are_counted() {
+        let t = Instant::now();
+        let mut m = transcribing(2, t);
+        m.transcribe_ended(JobEnd::Finished {
+            transcribed: 1,
+            skipped: 0,
+            failed: 1,
+        });
+        let view = m.view(t).transcribe;
+        assert_eq!(
+            view.failure_line.as_deref(),
+            Some("1 session failed to transcribe")
+        );
+        assert_eq!(view.action, TranscribeAction::Retry);
+    }
+
+    #[test]
+    fn a_cancel_disables_itself_and_ends_idle() {
+        let t = Instant::now();
+        let mut m = transcribing(1, t);
+        m.transcribe_cancelling();
+        assert!(!m.view(t).transcribe.cancel_enabled);
+        m.transcribe_ended(JobEnd::Cancelled);
+        let view = m.view(t).transcribe;
+        assert_eq!(view.failure_line, None);
+        assert!(view.action_enabled && !view.running);
+    }
+
+    #[test]
+    fn another_writer_is_named_and_blocks_starting_until_it_is_gone() {
+        let t = Instant::now();
+        let mut m = MenuModel::new();
+        m.pending_counted(2);
+        m.transcribe_lock_held(Some(321));
+        let view = m.view(t).transcribe;
+        assert_eq!(
+            view.lock_note.as_deref(),
+            Some("Another meethook is writing (pid 321)")
+        );
+        assert!(!view.action_enabled);
+
+        m.transcribe_lock_held(None);
+        assert_eq!(
+            m.view(t).transcribe.lock_note.as_deref(),
+            Some("Another meethook is writing")
+        );
+
+        m.transcribe_lock_free();
+        let view = m.view(t).transcribe;
+        assert_eq!(view.lock_note, None);
+        assert!(view.action_enabled);
+    }
+
+    /// Transcribing neither waits a quit nor moves anything of the recorder's menu.
+    #[test]
+    fn a_transcription_does_not_touch_the_recorder() {
+        let t = Instant::now();
+        let mut m = running(&[Note::Watching, started(1)], t);
+        let before = m.view(t);
+        m.pending_counted(2);
+        m.transcribe_started(t);
+        m.transcribe_ended(JobEnd::Failed("boom".to_owned()));
+        let mut after = m.view(t);
+        after.transcribe = before.transcribe.clone();
+        assert_eq!(after, before);
+
+        let mut idle = MenuModel::new();
+        idle.transcribe_started(t);
+        assert!(!idle.quit_must_wait());
     }
 }

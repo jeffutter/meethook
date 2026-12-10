@@ -21,8 +21,10 @@
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::Path;
 
-use crate::record_lock::{open_lock_file, read_holder, try_ofd_write_lock, write_holder_metadata};
-use crate::{Error, Holder, Paths, Result};
+use crate::record_lock::{
+    open_lock_file, probe_path, read_holder, try_ofd_write_lock, write_holder_metadata,
+};
+use crate::{Error, Holder, LockState, Paths, Result};
 
 /// The live guard. Releasing it is dropping it, for the reasons given on
 /// [`RecordLock`](crate::RecordLock): there is deliberately no `unlock`.
@@ -64,6 +66,15 @@ impl WriteLock {
         write_holder_metadata(&file, &path)?;
 
         Ok(WriteAcquisition::Held(WriteLock { file }))
+    }
+
+    /// Asks whether another process holds `<root>/write.lock`, without taking it.
+    ///
+    /// Read-only like [`RecordLock::probe`](crate::RecordLock::probe): no `O_CREAT`, so probing
+    /// a root nobody has written to leaves nothing behind. The menu bar uses it to say that
+    /// another command is writing before it starts a transcription that would be refused.
+    pub fn probe(paths: &Paths) -> LockState {
+        probe_path(&paths.write_lock())
     }
 }
 
@@ -111,6 +122,26 @@ mod tests {
             Some(std::env::args().collect::<Vec<_>>().join(" ").as_str())
         );
         assert!(holder.started.is_some());
+    }
+
+    #[test]
+    fn a_probe_sees_the_lock_without_creating_or_taking_it() {
+        let _serial = serial();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+
+        assert_eq!(WriteLock::probe(&paths), LockState::Free);
+        assert!(!paths.write_lock().exists(), "a probe must not create it");
+
+        let lock = held(dir.path());
+        match WriteLock::probe(&paths) {
+            LockState::Held(holder) => assert_eq!(holder.pid, Some(std::process::id())),
+            other => panic!("expected Held, got {other:?}"),
+        }
+
+        drop(lock);
+        assert_eq!(WriteLock::probe(&paths), LockState::Free);
+        let _again = held(dir.path());
     }
 
     #[test]

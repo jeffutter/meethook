@@ -255,7 +255,7 @@ impl RecordLock {
 
 /// The kernel's answer about `path`, without acquiring, creating, or reading a verdict out of
 /// the file's contents.
-fn probe_path(path: &Path) -> LockState {
+pub(crate) fn probe_path(path: &Path) -> LockState {
     let c_path = match CString::new(path.as_os_str().as_bytes()) {
         Ok(c_path) => c_path,
         // Not a path the OS could open either; "could not ask" is the honest answer.

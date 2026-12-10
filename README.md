@@ -268,6 +268,15 @@ recording (with a clock) or finalizing:
 - **Quit** finalizes a recording first. So do logging out, and Ctrl-C in the terminal it was
   started from.
 
+The menu also shows how many sessions wait for a transcript. **Transcribe Now** starts `meethook
+transcribe` for all of them and shows the session, phase and percent as it goes; **Cancel
+Transcription** stops it. A failed or crashed run is shown with **Retry Transcription**, and if the
+transcriber says nothing for 30 seconds the menu says how long it has been quiet. If another
+`meethook` command is writing to the data directory the menu says so and waits. Transcription runs
+as a separate process, because whisper.cpp can crash in C code that nothing in the app could catch,
+and that must never end a recording. Quitting the app, or killing it, ends the transcriber too;
+the files it writes are written atomically, so stopping it loses nothing but the time.
+
 Only one recorder can use a data directory at a time. If another one has it, the menu says so, and
 Start Listening works again once that one has quit. Run from a terminal, permissions are the
 terminal's, as with `record`; launched as `Meethook.app` (which runs `meethook` with no arguments),

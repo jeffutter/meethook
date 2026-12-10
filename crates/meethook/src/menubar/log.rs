@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use meethook_record::MissingPermissions;
 
 use super::model::RunEnd;
+use super::transcribe::JobEnd;
 use crate::record::{Note, overrun_figure};
 
 /// Past this size the log moves to `meethook.log.1` and starts afresh, so it cannot grow forever.
@@ -36,6 +37,16 @@ pub(crate) fn ensure() -> Option<PathBuf> {
         .open(&path)
         .ok()?;
     Some(path)
+}
+
+/// The log, opened for appending, as the stderr of a transcription child. `None` when it cannot
+/// be opened: the child's notes are then dropped rather than the transcription refused.
+///
+/// Append mode makes each of the child's writes land at the end whatever else wrote meanwhile,
+/// so the app's own lines and the child's do not overwrite each other.
+pub(crate) fn child_stderr() -> Option<std::fs::File> {
+    let path = ensure()?;
+    OpenOptions::new().append(true).open(path).ok()
 }
 
 /// Appends `line` with a timestamp. A failure to write is dropped: the log is never the
@@ -111,6 +122,15 @@ pub(crate) fn end_line(end: &RunEnd) -> Option<String> {
             if *microphone { "missing" } else { "ok" },
         )),
         RunEnd::Failed(message) => Some(format!("run failed: {}", one_line(message))),
+    }
+}
+
+/// What to log for a transcription that ended, if anything.
+pub(crate) fn transcribe_end_line(end: &JobEnd) -> Option<String> {
+    match end {
+        JobEnd::Finished { failed: 0, .. } | JobEnd::Cancelled => None,
+        JobEnd::Finished { failed, .. } => Some(format!("transcription: {failed} failed")),
+        JobEnd::Failed(message) => Some(format!("transcription failed: {}", one_line(message))),
     }
 }
 

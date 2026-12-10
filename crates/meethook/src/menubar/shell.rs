@@ -16,11 +16,14 @@
 //! end the wait would never come.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use meethook_session::{LockState, Paths, RecordLock};
+use meethook_session::{
+    Classification, LockState, Paths, RecordLock, WriteLock, discover_sessions,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -35,11 +38,15 @@ use objc2_foundation::{
 };
 
 use super::log;
-use super::model::{Icon, MeetingView, MenuModel, MenuView, RunEnd};
+use super::model::{Icon, MeetingView, MenuModel, MenuView, RunEnd, TranscribeView};
 use super::run::{Ended, Run};
+use super::transcribe::{Ended as JobEnded, Job, JobEnd};
 
 /// How often the menu catches up. Half a second, so the clock never visibly skips one.
 const TICK_SECS: f64 = 0.5;
+
+/// How often the pending count and the write lock are looked at while no transcription runs.
+const COUNT_EVERY: Duration = Duration::from_secs(5);
 
 /// Set by the signal handler, acted on by the tick.
 static QUIT_SIGNALLED: AtomicBool = AtomicBool::new(false);
@@ -79,6 +86,10 @@ struct Ivars {
 struct State {
     model: MenuModel,
     run: Option<(Run, AwakeToken)>,
+    /// The transcription child, if one is running. Dropping it kills the child.
+    transcribe: Option<Job>,
+    /// When sessions were last counted, so that a directory listing is not made every tick.
+    counted_at: Option<Instant>,
     painted: Option<MenuView>,
 }
 
@@ -99,6 +110,14 @@ struct Ui {
     /// Opens the offers and the removal.
     meeting_menu: Retained<NSMenuItem>,
     meeting_sep: Retained<NSMenuItem>,
+    /// How many sessions wait for a transcript.
+    pending: Retained<NSMenuItem>,
+    transcribe_progress: Retained<NSMenuItem>,
+    transcribe_stalled: Retained<NSMenuItem>,
+    transcribe_failure: Retained<NSMenuItem>,
+    transcribe_lock: Retained<NSMenuItem>,
+    transcribe: Retained<NSMenuItem>,
+    cancel_transcribe: Retained<NSMenuItem>,
 }
 
 define_class!(
@@ -129,6 +148,9 @@ define_class!(
         fn will_terminate(&self, _: &NSNotification) {
             let run = {
                 let state = &mut *self.ivars().state.borrow_mut();
+                // Killed, not waited for: a transcription loses nothing, and its files are
+                // written atomically.
+                state.transcribe.take();
                 let must_wait = state.model.quit_must_wait();
                 state.run.take().filter(|_| must_wait)
             };
@@ -145,6 +167,8 @@ define_class!(
                 return NSApplicationTerminateReply::TerminateLater;
             }
             self.catch_up();
+            // A transcription never holds a quit up; only the recorder does.
+            self.ivars().state.borrow_mut().transcribe.take();
             let must_wait = self.ivars().state.borrow().model.quit_must_wait();
             self.stop_listening();
             if must_wait {
@@ -227,6 +251,25 @@ define_class!(
             }
         }
 
+        #[unsafe(method(startTranscribe:))]
+        fn start_transcribe(&self, _: Option<&AnyObject>) {
+            self.start_transcribing();
+        }
+
+        #[unsafe(method(cancelTranscribe:))]
+        fn cancel_transcribe(&self, _: Option<&AnyObject>) {
+            {
+                let State {
+                    model, transcribe, ..
+                } = &mut *self.ivars().state.borrow_mut();
+                if let Some(job) = transcribe {
+                    job.cancel();
+                    model.transcribe_cancelling();
+                }
+            }
+            self.paint();
+        }
+
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _: Option<&AnyObject>) {
             // Decide under the borrow, then let it go before calling out.
@@ -268,6 +311,8 @@ impl Delegate {
             state: RefCell::new(State {
                 model: MenuModel::new(),
                 run: None,
+                transcribe: None,
+                counted_at: None,
                 painted: None,
             }),
             ui: OnceCell::new(),
@@ -309,6 +354,39 @@ impl Delegate {
         self.paint();
     }
 
+    fn start_transcribing(&self) {
+        {
+            let State {
+                model,
+                transcribe,
+                counted_at,
+                ..
+            } = &mut *self.ivars().state.borrow_mut();
+            if transcribe.is_some() {
+                return;
+            }
+            // Asked again here rather than trusting the last look: it may be seconds old.
+            if let LockState::Held(holder) = WriteLock::probe(&self.ivars().paths) {
+                model.transcribe_lock_held(holder.pid);
+            } else {
+                model.transcribe_lock_free();
+                match spawn_transcribe(&self.ivars().paths) {
+                    Ok(job) => {
+                        *transcribe = Some(job);
+                        *counted_at = None;
+                        model.transcribe_started(Instant::now());
+                    }
+                    Err(e) => {
+                        let end = JobEnd::Failed(format!("Could not start the transcriber: {e}"));
+                        log_transcribe_end(&end);
+                        model.transcribe_ended(end);
+                    }
+                }
+            }
+        }
+        self.paint();
+    }
+
     /// Brings the model up to date with the run and the world, and the menu with the model.
     fn catch_up(&self) {
         {
@@ -335,6 +413,15 @@ impl Delegate {
             if model.lock_is_taken() && RecordLock::probe(&self.ivars().paths) == LockState::Free {
                 model.lock_free();
             }
+        }
+        {
+            let State {
+                model,
+                transcribe,
+                counted_at,
+                ..
+            } = &mut *self.ivars().state.borrow_mut();
+            catch_up_transcribe(&self.ivars().paths, model, transcribe, counted_at);
         }
         self.paint();
     }
@@ -375,6 +462,7 @@ impl Delegate {
         ui.start_stop
             .setTitle(&NSString::from_str(view.start_stop.label()));
         ui.start_stop.setEnabled(view.start_stop_enabled);
+        paint_transcribe(ui, &view.transcribe);
         ui.stop_recording.setEnabled(view.stop_recording_enabled);
         if meeting_changed {
             self.paint_meeting(ui, &view.meeting);
@@ -467,6 +555,13 @@ impl Delegate {
             meeting_line: label(),
             meeting_menu: self.item("Change Meeting", None, ""),
             meeting_sep: NSMenuItem::separatorItem(mtm),
+            pending: label(),
+            transcribe_progress: label(),
+            transcribe_stalled: label(),
+            transcribe_failure: label(),
+            transcribe_lock: label(),
+            transcribe: self.item("", Some(sel!(startTranscribe:)), ""),
+            cancel_transcribe: self.item("Cancel Transcription", Some(sel!(cancelTranscribe:)), ""),
         };
         for item in [
             &ui.meeting_line,
@@ -477,6 +572,11 @@ impl Delegate {
             &ui.open_settings,
             &ui.trouble,
             &ui.overrun,
+            &ui.transcribe_progress,
+            &ui.transcribe_stalled,
+            &ui.transcribe_failure,
+            &ui.transcribe_lock,
+            &ui.cancel_transcribe,
         ] {
             item.setHidden(true);
         }
@@ -495,6 +595,14 @@ impl Delegate {
         menu.addItem(&ui.meeting_sep);
         menu.addItem(&ui.meeting_line);
         menu.addItem(&ui.meeting_menu);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        menu.addItem(&ui.pending);
+        menu.addItem(&ui.transcribe_progress);
+        menu.addItem(&ui.transcribe_stalled);
+        menu.addItem(&ui.transcribe_failure);
+        menu.addItem(&ui.transcribe_lock);
+        menu.addItem(&ui.transcribe);
+        menu.addItem(&ui.cancel_transcribe);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&open_log);
         menu.addItem(&quit);
@@ -531,6 +639,96 @@ impl Delegate {
             NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
         }
     }
+}
+
+/// Starts `meethook transcribe --json-progress` on this root, as a child of this process.
+fn spawn_transcribe(paths: &Paths) -> std::io::Result<Job> {
+    let stderr = log::child_stderr().map_or_else(Stdio::null, Stdio::from);
+    Job::spawn(
+        std::env::current_exe()?,
+        &[
+            std::ffi::OsStr::new("--root"),
+            paths.root().as_os_str(),
+            std::ffi::OsStr::new("transcribe"),
+            std::ffi::OsStr::new("--json-progress"),
+        ],
+        stderr,
+    )
+}
+
+/// Counts the sessions that wait for a transcript: those with a `session.json` and no
+/// `transcript.json`. A session still being recorded has no `session.json` yet.
+fn count_pending(paths: &Paths) -> usize {
+    discover_sessions(paths).map_or(0, |sessions| {
+        sessions
+            .iter()
+            .filter(|s| s.classification == Classification::Valid)
+            .count()
+    })
+}
+
+/// The transcription half of a tick: reads the child, and while there is none, looks at the
+/// pending count and the write lock now and then.
+fn catch_up_transcribe(
+    paths: &Paths,
+    model: &mut MenuModel,
+    transcribe: &mut Option<Job>,
+    counted_at: &mut Option<Instant>,
+) {
+    let mut ended = false;
+    if let Some(job) = transcribe {
+        loop {
+            match job.poll() {
+                Ok(Some((at, progress))) => model.transcribe_event(&progress, at),
+                Ok(None) => break,
+                Err(JobEnded) => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+    }
+    if ended && let Some(job) = transcribe.take() {
+        let end = job.outcome();
+        log_transcribe_end(&end);
+        model.transcribe_ended(end);
+        *counted_at = None;
+    }
+    if transcribe.is_none() {
+        let now = Instant::now();
+        if counted_at.is_none_or(|at| now.duration_since(at) >= COUNT_EVERY) {
+            model.pending_counted(count_pending(paths));
+            match WriteLock::probe(paths) {
+                LockState::Held(holder) => model.transcribe_lock_held(holder.pid),
+                LockState::Free | LockState::Unknown => model.transcribe_lock_free(),
+            }
+            *counted_at = Some(now);
+        }
+    }
+}
+
+fn log_transcribe_end(end: &JobEnd) {
+    if let Some(line) = log::transcribe_end_line(end) {
+        log::append(&line);
+    }
+}
+
+fn paint_transcribe(ui: &Ui, view: &TranscribeView) {
+    ui.pending.setTitle(&NSString::from_str(&view.pending_line));
+    for (item, text) in [
+        (&ui.transcribe_progress, view.progress_line.as_deref()),
+        (&ui.transcribe_stalled, view.stalled_line.as_deref()),
+        (&ui.transcribe_failure, view.failure_line.as_deref()),
+        (&ui.transcribe_lock, view.lock_note.as_deref()),
+    ] {
+        item.setHidden(text.is_none());
+        item.setTitle(&NSString::from_str(text.unwrap_or("")));
+    }
+    ui.transcribe
+        .setTitle(&NSString::from_str(view.action.label()));
+    ui.transcribe.setEnabled(view.action_enabled);
+    ui.cancel_transcribe.setHidden(!view.running);
+    ui.cancel_transcribe.setEnabled(view.cancel_enabled);
 }
 
 /// Writes how a run ended to the log, if it ended in anything worth saying.
