@@ -26,15 +26,15 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
-    NSVariableStatusItemLength,
+    NSApplicationTerminateReply, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu,
+    NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{
     NSActivityOptions, NSArray, NSNotification, NSObject, NSProcessInfo, NSRunLoop,
     NSRunLoopCommonModes, NSString, NSTimer, ns_string,
 };
 
-use super::model::{Icon, MenuModel, MenuView, RunEnd};
+use super::model::{Icon, MeetingView, MenuModel, MenuView, RunEnd};
 use super::run::{Ended, Run};
 
 /// How often the menu catches up. Half a second, so the clock never visibly skips one.
@@ -87,6 +87,11 @@ struct Ui {
     detail: Retained<NSMenuItem>,
     start_stop: Retained<NSMenuItem>,
     stop_recording: Retained<NSMenuItem>,
+    /// What is attached, a disabled label.
+    meeting_line: Retained<NSMenuItem>,
+    /// Opens the offers and the removal.
+    meeting_menu: Retained<NSMenuItem>,
+    meeting_sep: Retained<NSMenuItem>,
 }
 
 define_class!(
@@ -190,6 +195,31 @@ define_class!(
             }
         }
 
+        #[unsafe(method(pickMeeting:))]
+        fn pick_meeting(&self, sender: &NSMenuItem) {
+            // Decide under the borrow, then let it go before calling out.
+            let event_id = {
+                let state = self.ivars().state.borrow();
+                usize::try_from(sender.tag()).ok().and_then(|index| {
+                    let painted = state.painted.as_ref()?;
+                    Some(painted.meeting.offers.get(index)?.event_id.clone())
+                })
+            };
+            // The menu changes when the run confirms the pick, not on the click.
+            if let (Some(event_id), Some((run, _))) =
+                (event_id, &self.ivars().state.borrow().run)
+            {
+                run.pick_meeting(event_id);
+            }
+        }
+
+        #[unsafe(method(clearMeeting:))]
+        fn clear_meeting(&self, _: Option<&AnyObject>) {
+            if let Some((run, _)) = &self.ivars().state.borrow().run {
+                run.clear_meeting();
+            }
+        }
+
         #[unsafe(method(quit:))]
         fn quit(&self, _: Option<&AnyObject>) {
             // A signal and a click can both ask; one wait is enough.
@@ -274,14 +304,19 @@ impl Delegate {
         let Some(ui) = self.ivars().ui.get() else {
             return;
         };
-        let (view, icon_changed) = {
+        let (view, icon_changed, meeting_changed) = {
             let state = &mut *self.ivars().state.borrow_mut();
             let view = state.model.view(Instant::now());
             let before = state.painted.replace(view.clone());
             if before.as_ref() == Some(&view) {
                 return;
             }
-            (view.clone(), before.map(|b| b.icon) != Some(view.icon))
+            let meeting_changed = before.as_ref().map(|b| &b.meeting) != Some(&view.meeting);
+            (
+                view.clone(),
+                before.map(|b| b.icon) != Some(view.icon),
+                meeting_changed,
+            )
         };
 
         ui.headline.setTitle(&NSString::from_str(&view.headline));
@@ -292,9 +327,46 @@ impl Delegate {
             .setTitle(&NSString::from_str(view.start_stop.label()));
         ui.start_stop.setEnabled(view.start_stop_enabled);
         ui.stop_recording.setEnabled(view.stop_recording_enabled);
+        if meeting_changed {
+            self.paint_meeting(ui, &view.meeting);
+        }
         if icon_changed {
             self.paint_icon(ui, view.icon);
         }
+    }
+
+    /// Rebuilds the meeting section. Only called when it changed, so an open menu is not
+    /// rebuilt under the pointer by the clock's ticks.
+    fn paint_meeting(&self, ui: &Ui, meeting: &MeetingView) {
+        let shown = meeting.current.is_some();
+        ui.meeting_line.setHidden(!shown);
+        ui.meeting_menu.setHidden(!shown);
+        ui.meeting_sep.setHidden(!shown);
+        ui.meeting_line.setTitle(&NSString::from_str(
+            meeting.current.as_deref().unwrap_or(""),
+        ));
+        let submenu = NSMenu::new(self.mtm());
+        submenu.setAutoenablesItems(false);
+        for (index, offer) in meeting.offers.iter().enumerate() {
+            let item = self.item(&offer.title, Some(sel!(pickMeeting:)), "");
+            item.setTag(index as isize);
+            item.setState(if offer.checked {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+            submenu.addItem(&item);
+        }
+        if let Some(note) = &meeting.empty_note {
+            let item = self.item(note, None, "");
+            item.setEnabled(false);
+            submenu.addItem(&item);
+        }
+        submenu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        let remove = self.item("Remove Meeting", Some(sel!(clearMeeting:)), "");
+        remove.setEnabled(meeting.can_remove);
+        submenu.addItem(&remove);
+        ui.meeting_menu.setSubmenu(Some(&submenu));
     }
 
     fn paint_icon(&self, ui: &Ui, icon: Icon) {
@@ -339,7 +411,13 @@ impl Delegate {
             detail: label(),
             start_stop: self.item("", Some(sel!(startOrStop:)), ""),
             stop_recording: self.item("Stop This Recording", Some(sel!(stopRecording:)), ""),
+            meeting_line: label(),
+            meeting_menu: self.item("Change Meeting", None, ""),
+            meeting_sep: NSMenuItem::separatorItem(mtm),
         };
+        for item in [&ui.meeting_line, &ui.meeting_menu, &ui.meeting_sep] {
+            item.setHidden(true);
+        }
         let quit = self.item("Quit meethook", Some(sel!(quit:)), "q");
 
         menu.addItem(&ui.headline);
@@ -347,6 +425,9 @@ impl Delegate {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&ui.start_stop);
         menu.addItem(&ui.stop_recording);
+        menu.addItem(&ui.meeting_sep);
+        menu.addItem(&ui.meeting_line);
+        menu.addItem(&ui.meeting_menu);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&quit);
         ui.status_item.setMenu(Some(&menu));
