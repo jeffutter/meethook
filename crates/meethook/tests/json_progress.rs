@@ -69,6 +69,29 @@ fn a_missing_session_is_a_session_failed_event_and_the_run_still_finishes() {
     assert_eq!(events.last().unwrap()["event"], "run_failed");
 }
 
+/// A refusal for the write lock says so, so that a parent queueing work can wait and retry
+/// rather than drop it; any other failure says `locked: false`.
+#[test]
+fn a_held_write_lock_is_a_run_failed_marked_locked() {
+    use meethook_session::{Paths, WriteAcquisition, WriteLock};
+
+    let root = tempfile::tempdir().unwrap();
+    let held = match WriteLock::acquire(&Paths::new(root.path())) {
+        Ok(WriteAcquisition::Held(lock)) => lock,
+        other => panic!("expected to take the write lock, got {other:?}"),
+    };
+
+    let output = transcribe(root.path(), &["--json-progress", "20260101-000000"]);
+    let refused = events(&output);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["event"], "run_failed");
+    assert_eq!(refused[0]["locked"], true);
+
+    drop(held);
+    let output = transcribe(root.path(), &["--json-progress", "20260101-000000"]);
+    assert_eq!(events(&output).last().unwrap()["locked"], false);
+}
+
 #[test]
 fn without_the_flag_stdout_is_for_humans_and_stdin_is_never_read() {
     let root = tempfile::tempdir().unwrap();

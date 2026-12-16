@@ -39,9 +39,25 @@ use meethook_transcribe::{
 pub(crate) fn take_write_lock(paths: &Paths, command: &str) -> Result<WriteLock> {
     match WriteLock::acquire(paths)? {
         WriteAcquisition::Held(lock) => Ok(lock),
-        WriteAcquisition::Taken(holder) => bail!(write_refusal(paths, command, &holder)),
+        WriteAcquisition::Taken(holder) => {
+            Err(WriteRefused(write_refusal(paths, command, &holder)).into())
+        }
     }
 }
+
+/// The error [`take_write_lock`] fails with when another command holds the lock, so that
+/// `transcribe --json-progress` can tell its parent that the refusal was the lock and nothing
+/// else. Displays as the refusal sentence.
+#[derive(Debug)]
+pub(crate) struct WriteRefused(String);
+
+impl std::fmt::Display for WriteRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WriteRefused {}
 
 /// The sentence for a refused write: what cannot run, who is in the way, and what to do.
 fn write_refusal(paths: &Paths, command: &str, holder: &Holder) -> String {
@@ -113,9 +129,13 @@ pub fn transcribe(
         )
     });
     if json_progress && let Err(e) = &result {
-        meethook_transcribe::emit(
-            serde_json::json!({"event": "run_failed", "error": format!("{e:#}")}),
-        );
+        // `locked`: refused for the write lock, so the same request may succeed once the holder
+        // is done. A parent that queues work retries on it and on nothing else.
+        meethook_transcribe::emit(serde_json::json!({
+            "event": "run_failed",
+            "error": format!("{e:#}"),
+            "locked": e.downcast_ref::<WriteRefused>().is_some(),
+        }));
     }
     result
 }

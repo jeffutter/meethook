@@ -14,9 +14,9 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 use super::model::{MissingPermissions, RunEnd};
-#[cfg(target_os = "macos")]
-use super::transcribe::JobEnd;
 use crate::record::{Note, overrun_figure};
+#[cfg(target_os = "macos")]
+use crate::transcriber::JobEnd;
 
 // The file half is called only by the macOS shell; the line-formatting half below is pure and
 // stays testable everywhere.
@@ -140,7 +140,8 @@ pub(crate) fn end_line(end: &RunEnd) -> Option<String> {
 /// What to log for a transcription that ended, if anything.
 pub(crate) fn transcribe_end_line(end: &JobEnd) -> Option<String> {
     match end {
-        JobEnd::Finished { failed: 0, .. } | JobEnd::Cancelled => None,
+        // Locked: the sessions wait for the lock and are tried again, and the menu says so.
+        JobEnd::Finished { failed: 0, .. } | JobEnd::Cancelled | JobEnd::Locked => None,
         JobEnd::Finished { failed, .. } => Some(format!("transcription: {failed} failed")),
         JobEnd::Failed(message) => Some(format!("transcription failed: {}", one_line(message))),
     }

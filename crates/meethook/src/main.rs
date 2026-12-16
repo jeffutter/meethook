@@ -25,6 +25,9 @@ mod record_screen;
 #[cfg(any(target_os = "macos", test))]
 mod record_status;
 mod screen;
+// The menu bar app and `record --auto-transcribe` share it; both are macOS only.
+#[cfg(any(target_os = "macos", test))]
+mod transcriber;
 mod tui_kit;
 
 use std::path::PathBuf;
@@ -262,6 +265,14 @@ enum Command {
         /// report.
         #[arg(long)]
         plain: bool,
+
+        /// Transcribe each session in the background as soon as it is recorded
+        ///
+        /// Recording carries on while it runs, and sessions that finish meanwhile wait their
+        /// turn. Only sessions recorded by this run are picked up. Quitting while one is still
+        /// being transcribed waits for it; press Ctrl-C again to quit without it.
+        #[arg(long)]
+        auto_transcribe: bool,
     },
 
     /// Record meetings from the menu bar
@@ -621,7 +632,10 @@ fn main() -> Result<()> {
 
     match command {
         #[cfg(target_os = "macos")]
-        Command::Record { plain } => record::record(&paths, plain),
+        Command::Record {
+            plain,
+            auto_transcribe,
+        } => record::record(&paths, plain, auto_transcribe),
         #[cfg(target_os = "macos")]
         Command::Menubar => menubar::menubar(paths),
         Command::Transcribe {
@@ -977,7 +991,7 @@ mod tests {
             .command
             .expect("a subcommand")
         {
-            Command::Record { plain } => plain,
+            Command::Record { plain, .. } => plain,
             other => panic!("expected a record command, got {other:?}"),
         }
     }

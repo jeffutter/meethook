@@ -44,7 +44,7 @@
 //! | `session_skipped` | `id`, `reason` |
 //! | `download` | `name`, `done`, `total` (bytes) |
 //! | `run_finished` | `transcribed`, `skipped`, `failed` |
-//! | `run_failed` | `error` |
+//! | `run_failed` | `error`, `locked` (true when another meethook held the write lock) |
 //!
 //! A `phase` event is sent at most once per [`INTERVAL`] (5 seconds) per phase, plus a closing
 //! one at 100% for a phase that spoke, so a reader that hears nothing for much longer than

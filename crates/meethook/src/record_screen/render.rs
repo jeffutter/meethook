@@ -269,16 +269,16 @@ pub fn draw(
         frame.render_widget(Paragraph::new(body_lines).wrap(Wrap { trim: false }), body);
     }
 
-    frame.render_widget(
-        Line::from(
-            Span::raw(format!(
-                "sessions  {}",
-                state.paths.sessions_dir().display()
-            ))
-            .dim(),
-        ),
-        footer,
-    );
+    // Transcription takes the sessions line: it has the one row to spare at any size.
+    let bottom = match &state.transcription {
+        Some(line) => Span::raw(format!("transcription  {line}")),
+        None => Span::raw(format!(
+            "sessions  {}",
+            state.paths.sessions_dir().display()
+        ))
+        .dim(),
+    };
+    frame.render_widget(Line::from(bottom), footer);
 
     render_footer(frame.buffer_mut(), key_area, &hints, theme);
 

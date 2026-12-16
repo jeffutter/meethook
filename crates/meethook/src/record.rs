@@ -19,6 +19,15 @@ use std::time::Duration;
 // import their own.
 #[cfg(target_os = "macos")]
 use std::time::Instant;
+#[cfg(target_os = "macos")]
+use std::{
+    process::Stdio,
+    sync::atomic::{AtomicUsize, Ordering},
+    sync::{Arc, Mutex, PoisonError},
+};
+
+#[cfg(target_os = "macos")]
+use crate::transcriber::{Background, Update};
 
 #[cfg(any(target_os = "macos", test))]
 use std::fmt;
@@ -1124,13 +1133,19 @@ pub(crate) fn with_record_lock<T>(paths: &Paths, body: impl FnOnce() -> Result<T
 /// command -- that handler, and the terminal -- stays here; the run itself is [`listen`], which
 /// a process may start as often as it likes.
 #[cfg(target_os = "macos")]
-pub fn record(paths: &Paths, plain: bool) -> Result<()> {
+pub fn record(paths: &Paths, plain: bool, auto_transcribe: bool) -> Result<()> {
     // Decided first, before `preflight` and before anything session-specific: a driven run
     // must never open the interface even when it aborts in preflight, so the decision cannot
     // wait for the first line the run would print.
     let presenter = presenter(plain, Tty::current());
 
-    with_record_lock(paths, || {
+    // Ctrl-C presses seen by the handler, for the wait on transcription after the run.
+    let interrupts = Arc::new(AtomicUsize::new(0));
+    let held_back: HeldBack = Arc::new(Mutex::new(
+        matches!(presenter, Presenter::Screen).then(Vec::new),
+    ));
+
+    let background = with_record_lock(paths, || {
         let authorized = preflight()?;
         let recorder = Recorder::new(authorized)?;
 
@@ -1160,22 +1175,144 @@ pub fn record(paths: &Paths, plain: bool) -> Result<()> {
         // `ctrlc` runs its handler on a thread of its own rather than in signal context, so the
         // finalize path is free to allocate and do I/O. The handler itself only signals.
         let interrupt_tx = tx.clone();
+        let pressed = Arc::clone(&interrupts);
         ctrlc::set_handler(move || {
+            pressed.fetch_add(1, Ordering::Relaxed);
             let _ = interrupt_tx.send(Event::Interrupt);
         })
         .context("could not install the interrupt handler")?;
 
-        listen(paths, &recorder, &tx, rx, &mut sink)?;
+        let background = auto_transcribe
+            .then(|| background_for(paths, &sink, Arc::clone(&held_back)))
+            .transpose()
+            .context("could not start the transcription thread")?;
+
+        listen(
+            paths,
+            &recorder,
+            &tx,
+            rx,
+            &mut Queueing {
+                inner: &mut sink,
+                background: background.as_ref(),
+            },
+        )?;
 
         // The screen-mode tail, wrapped in a function boundary so the frame structurally cannot
         // outlive the call: frame down, then the narration flushed to stdout, then any stashed
         // trouble. Plain mode owes nothing and falls straight through.
         if let Sink::Screen(screen) = sink {
             crate::record_screen::close(screen)?;
+            let lines = held_back
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            for line in lines.into_iter().flatten() {
+                Narration::stdout().say(&format!("{line}\n"));
+            }
         }
 
-        Ok(())
-    })
+        Ok(background)
+    })?;
+
+    // Outside the record lock, so that another recorder can start while this one waits.
+    if let Some(background) = background {
+        let before = interrupts.load(Ordering::Relaxed);
+        let mut told = false;
+        let started = Instant::now();
+        background.finish(|| {
+            // Said only if there is something to wait for.
+            if !told && started.elapsed() > Duration::from_millis(500) {
+                Narration::stdout()
+                    .say("Waiting for transcription. Press Ctrl-C to quit without it.\n");
+                told = true;
+            }
+            interrupts.load(Ordering::Relaxed) > before
+        });
+    }
+    Ok(())
+}
+
+/// Passes notes on, and hands each finished session to the background transcriber.
+#[cfg(target_os = "macos")]
+struct Queueing<'a> {
+    inner: &'a mut Sink,
+    background: Option<&'a Background>,
+}
+
+#[cfg(target_os = "macos")]
+impl Reporter for Queueing<'_> {
+    fn note(&mut self, note: Note) {
+        let finished = match &note {
+            Note::Recorded { id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        // The finish summary first, then whatever transcribing it has to say.
+        self.inner.note(note);
+        if let (Some(id), Some(background)) = (finished, self.background) {
+            background.add(id);
+        }
+    }
+}
+
+/// What the background transcriber said while the full screen was up, for stdout once it has
+/// closed: the screen shows only the latest line, and a failure must not go with it. `None`
+/// from then on, and throughout a plain run.
+#[cfg(target_os = "macos")]
+type HeldBack = Arc<Mutex<Option<Vec<String>>>>;
+
+/// The background transcriber, speaking through whichever presenter `sink` is.
+///
+/// While the screen is up it shows the latest line on the bottom row, and each thing said is
+/// also kept in `held_back`. Otherwise everything said is a line on stdout, and progress is a
+/// line for each step rather than for each percent.
+#[cfg(target_os = "macos")]
+fn background_for(paths: &Paths, sink: &Sink, held_back: HeldBack) -> std::io::Result<Background> {
+    let frame = match sink {
+        Sink::Screen(screen) => Some(screen.transcription_sender()),
+        Sink::Lines(_) => None,
+    };
+    // The child's own notes would be drawn over the frame.
+    let quiet = frame.is_some();
+    let mut last_step = String::new();
+    Background::start(
+        paths.clone(),
+        move || {
+            if quiet {
+                Stdio::null()
+            } else {
+                Stdio::inherit()
+            }
+        },
+        move |update| {
+            let line = match &update {
+                Update::Working { line, .. } => line,
+                Update::Said(text) => text,
+            };
+            if let Some(frame) = &frame {
+                let _ = frame.send(line.clone());
+            }
+            let mut held = held_back.lock().unwrap_or_else(PoisonError::into_inner);
+            match update {
+                // Progress is on the screen, or no longer worth saying.
+                Update::Working { .. } if held.is_some() => {}
+                Update::Working { step, .. } => {
+                    if step != last_step {
+                        Narration::stdout().say(&format!("{step}\n"));
+                        last_step = step;
+                    }
+                }
+                Update::Said(text) => {
+                    // The next step is said again after it, even if it is the same.
+                    last_step.clear();
+                    match held.as_mut() {
+                        Some(lines) => lines.push(text),
+                        None => Narration::stdout().say(&format!("{text}\n")),
+                    }
+                }
+            }
+        },
+    )
 }
 
 /// One run: watches the microphone and records every call until [`Event::Interrupt`] arrives on

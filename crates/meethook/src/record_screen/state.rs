@@ -94,6 +94,8 @@ pub struct State {
     /// Composed stdout-class text, in the order the notes arrived. Flushed to stdout when the
     /// interface closes; the frame itself never renders it.
     narration: String,
+    /// The background transcriber's latest line, under `record --auto-transcribe`.
+    pub transcription: Option<String>,
 }
 
 impl State {
@@ -102,6 +104,7 @@ impl State {
             paths,
             status: RunStatus::default(),
             narration: String::new(),
+            transcription: None,
             selector_open: false,
             cursor: 0,
             roster: None,

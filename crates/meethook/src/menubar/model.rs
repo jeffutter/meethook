@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::record::{MEETING_CLEARED_CLAUSE, Note, OVERRUN_GRACE, overrun_figure};
 use crate::record_status::{Phase, RunStatus, format_elapsed};
 
-use super::transcribe::{JobEnd, Progress};
+use crate::transcriber::{JobEnd, Progress, Status};
 
 /// Which macOS grants recording lacks.
 ///
@@ -152,6 +152,8 @@ pub(crate) struct TranscribeView {
     pub cancel_enabled: bool,
     /// Whether a job is running, which is when Cancel is shown.
     pub running: bool,
+    /// Whether "Transcribe Automatically" is checked.
+    pub auto: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,10 +183,7 @@ enum TranscribeState {
 }
 
 struct TranscribeLive {
-    /// `(index, total, id)` of the session being worked on.
-    session: Option<(usize, usize, String)>,
-    label: String,
-    percent: Option<u64>,
+    status: Status,
     /// When the child last said anything, even a line this version cannot read.
     last_heard: Instant,
     cancelling: bool,
@@ -268,6 +267,8 @@ pub(crate) struct MenuModel {
     transcribe: TranscribeState,
     /// How many sessions wait for a transcript.
     pending: usize,
+    /// Whether a finished recording is transcribed without being asked.
+    auto: bool,
     /// Another command holds the write lock: `Some(pid)` if it said who.
     write_lock_held: Option<Option<u32>>,
 }
@@ -279,8 +280,17 @@ impl MenuModel {
             trouble: None,
             transcribe: TranscribeState::Idle,
             pending: 0,
+            auto: false,
             write_lock_held: None,
         }
+    }
+
+    pub fn set_auto_transcribe(&mut self, auto: bool) {
+        self.auto = auto;
+    }
+
+    pub fn auto_transcribe(&self) -> bool {
+        self.auto
     }
 
     pub fn pending_counted(&mut self, pending: usize) {
@@ -290,9 +300,7 @@ impl MenuModel {
     /// A transcription child was started.
     pub fn transcribe_started(&mut self, now: Instant) {
         self.transcribe = TranscribeState::Running(Box::new(TranscribeLive {
-            session: None,
-            label: String::new(),
-            percent: None,
+            status: Status::default(),
             last_heard: now,
             cancelling: false,
         }));
@@ -305,31 +313,7 @@ impl MenuModel {
             return;
         };
         live.last_heard = now;
-        match progress {
-            Progress::SessionStarted { index, total, id } => {
-                live.session = Some((*index, *total, id.clone()));
-                live.label.clear();
-                live.percent = None;
-            }
-            Progress::Phase { label, percent } => {
-                live.label = label.clone();
-                live.percent = Some(*percent);
-            }
-            Progress::Download { name, done, total } => {
-                live.label = format!("downloading {name}");
-                live.percent = done
-                    .saturating_mul(100)
-                    .checked_div(*total)
-                    .map(|p| p.min(100));
-            }
-            Progress::SessionFinished
-            | Progress::SessionFailed { .. }
-            | Progress::SessionSkipped => {
-                live.label.clear();
-                live.percent = None;
-            }
-            Progress::RunFinished { .. } | Progress::RunFailed { .. } | Progress::Heard => {}
-        }
+        live.status.apply(progress);
     }
 
     /// Cancel was clicked; the job ends when the shell has killed it.
@@ -341,7 +325,10 @@ impl MenuModel {
 
     pub fn transcribe_ended(&mut self, end: JobEnd) {
         self.transcribe = match end {
-            JobEnd::Finished { failed: 0, .. } | JobEnd::Cancelled => TranscribeState::Idle,
+            // Locked is not a failure: the lock note says why nothing happened.
+            JobEnd::Finished { failed: 0, .. } | JobEnd::Cancelled | JobEnd::Locked => {
+                TranscribeState::Idle
+            }
             JobEnd::Finished { failed, .. } => TranscribeState::Failed(format!(
                 "{failed} {} failed to transcribe",
                 if failed == 1 { "session" } else { "sessions" }
@@ -384,7 +371,7 @@ impl MenuModel {
             TranscribeState::Running(live) => {
                 let silent = now.saturating_duration_since(live.last_heard);
                 (
-                    Some(live.progress_line()),
+                    Some(shorten(&live.status.line(), PROBLEM_CHARS)),
                     (silent > STALLED_AFTER)
                         .then(|| format!("No news for {}", format_elapsed(silent))),
                 )
@@ -409,6 +396,7 @@ impl MenuModel {
             cancel_enabled: matches!(&self.transcribe, TranscribeState::Running(l) if !l.cancelling),
             lock_note,
             running,
+            auto: self.auto,
         }
     }
 
@@ -546,33 +534,6 @@ fn permissions_detail(missing: MissingPermissions) -> String {
 const PERMISSIONS_HINT: &str =
     "Grant Meethook, then Start Listening. Still failing? Quit and reopen Meethook.";
 
-impl TranscribeLive {
-    /// `[2/5] 20261123-115624 - Aligning - 42%`: session ids and phase labels only, nothing of
-    /// the meeting.
-    fn progress_line(&self) -> String {
-        let mut parts = Vec::new();
-        if let Some((index, total, id)) = &self.session {
-            parts.push(format!("[{index}/{total}] {id}"));
-        }
-        if !self.label.is_empty() {
-            let mut chars = self.label.chars();
-            let label = chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default();
-            parts.push(shorten(&label, PROBLEM_CHARS));
-        }
-        if let Some(percent) = self.percent {
-            parts.push(format!("{percent}%"));
-        }
-        if parts.is_empty() {
-            "Starting...".to_owned()
-        } else {
-            parts.join(" - ")
-        }
-    }
-}
-
 impl Live {
     /// The overrun, by title only: holders have no place in the menu.
     fn overrun_line(&self, wall: jiff::Timestamp) -> Option<String> {
@@ -665,6 +626,16 @@ mod tests {
 
     fn after(origin: Instant, secs: u64) -> Instant {
         origin + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn the_checkbox_shows_what_was_chosen() {
+        let now = Instant::now();
+        let mut model = MenuModel::new();
+        assert!(!model.view(now).transcribe.auto);
+        model.set_auto_transcribe(true);
+        assert!(model.auto_transcribe());
+        assert!(model.view(now).transcribe.auto);
     }
 
     /// A run that has said `notes`, the last of them at `now`.

@@ -99,6 +99,9 @@ const TICK: Duration = Duration::from_millis(250);
 #[cfg(target_os = "macos")]
 pub(crate) struct Screen {
     notes: mpsc::Sender<Note>,
+    /// The background transcriber's latest line. Apart from the notes: it is not the run's, and
+    /// takes no part in their pacing or narration.
+    transcription: mpsc::Sender<String>,
     stop: Option<mpsc::Sender<()>>,
     done: Option<mpsc::Receiver<Result<State>>>,
     handle: Option<thread::JoinHandle<()>>,
@@ -114,12 +117,13 @@ impl Screen {
     /// which remains the plain-mode path.
     pub(crate) fn new(tx: mpsc::Sender<Event>, paths: Paths) -> Self {
         let (notes_tx, notes_rx) = mpsc::channel();
+        let (transcription_tx, transcription_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let handle = thread::Builder::new()
             .name("meethook-record-frame".into())
             .spawn(move || {
-                let result = frame(tx, notes_rx, stop_rx, paths);
+                let result = frame(tx, notes_rx, transcription_rx, stop_rx, paths);
                 // The verdict goes out even when the frame failed: `close` reports what the
                 // frame knew rather than hanging on a receiver nothing feeds.
                 let _ = done_tx.send(result);
@@ -127,10 +131,17 @@ impl Screen {
             .expect("spawning the frame thread cannot fail");
         Self {
             notes: notes_tx,
+            transcription: transcription_tx,
             stop: Some(stop_tx),
             done: Some(done_rx),
             handle: Some(handle),
         }
+    }
+
+    /// Where the background transcriber says what it is doing. Sending fails once the frame has
+    /// closed.
+    pub(crate) fn transcription_sender(&self) -> mpsc::Sender<String> {
+        self.transcription.clone()
     }
 }
 
@@ -234,6 +245,7 @@ impl Drop for Screen {
 fn frame(
     tx: mpsc::Sender<Event>,
     notes: mpsc::Receiver<Note>,
+    transcription: mpsc::Receiver<String>,
     stop: mpsc::Receiver<()>,
     paths: Paths,
 ) -> Result<State> {
@@ -245,19 +257,14 @@ fn frame(
         ratatui::try_init().with_context(|| "could not open the full-screen interface")?;
     let mut state = State::new(paths);
     let mut dirty = true;
-    // When the phase entered recording, so the clock can be drawn without the state machine
-    // holding a clock: the frame derives elapsed time from this, and clears it the moment the
-    // phase leaves recording.
-    let mut recording_since: Option<Instant> = None;
-
     let result = run(
         &mut term,
         &tx,
         &notes,
+        &transcription,
         &stop,
         &mut state,
         &mut dirty,
-        &mut recording_since,
     );
 
     // Unconditional, and ordered: the alternate screen goes away whether the loop ended
@@ -279,10 +286,10 @@ fn run(
     term: &mut Terminal<CrosstermBackend<io::Stdout>>,
     tx: &mpsc::Sender<Event>,
     notes: &mpsc::Receiver<Note>,
+    transcription: &mpsc::Receiver<String>,
     stop: &mpsc::Receiver<()>,
     state: &mut State,
     dirty: &mut bool,
-    recording_since: &mut Option<Instant>,
 ) -> Result<()> {
     // The `?` overlay, open or not. Loop-local: while it is open it takes every key except the
     // interrupt, and it lives exactly as long as the frame does.
@@ -294,6 +301,10 @@ fn run(
     // the run's loop is never slowed by it. See `pacing`.
     let mut pacer = NotePacer::default();
     let origin = Instant::now();
+    // When the phase entered recording, so the clock can be drawn without the state machine
+    // holding a clock: the frame derives elapsed time from this, and clears it the moment the
+    // phase leaves recording.
+    let mut recording_since: Option<Instant> = None;
     loop {
         if stop.try_recv().is_ok() {
             break;
@@ -437,7 +448,12 @@ fn run(
             state.apply(note);
         }
 
-        *recording_since = match state.status.phase {
+        while let Ok(line) = transcription.try_recv() {
+            state.transcription = Some(line);
+            *dirty = true;
+        }
+
+        recording_since = match state.status.phase {
             Phase::Recording => Some(*recording_since.get_or_insert(Instant::now())),
             _ => None,
         };

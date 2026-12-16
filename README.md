@@ -300,6 +300,17 @@ as a separate process, because the native speech-recognition code can crash in C
 and that must never end a recording. Quitting the app, or killing it, ends the transcriber too;
 the files it writes are written atomically, so stopping it loses nothing but the time.
 
+With **Transcribe Automatically** checked, each recording is transcribed as soon as it finishes,
+while the app goes on listening. Recordings that finish meanwhile, or while another `meethook`
+command is writing, wait their turn. **Cancel Transcription** also drops the waiting ones; they
+stay in the count for **Transcribe Now**. The setting is remembered across launches, and only
+recordings finished while it is on are picked up.
+
+`meethook record --auto-transcribe` does the same from the terminal, showing progress on the
+bottom line of the full-screen UI and printing what it did, failures included, when the UI
+closes (or as lines throughout in `--plain` mode). Quitting while a transcription
+is running waits for it; press Ctrl-C again to quit without it.
+
 Only one recorder can use a data directory at a time. If another one has it, the menu says so, and
 Start Listening works again once that one has quit. Run from a terminal, permissions are the
 terminal's, as with `record`; launched as `Meethook.app` (which runs `meethook` with no arguments),
