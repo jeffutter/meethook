@@ -47,3 +47,33 @@ license = "Apache-2.0"
 path = "LICENSE"
 checksum = "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
 license = "Apache-2.0"
+
+# Same flakiness as minijinja above: CI sometimes split these three identical files into two
+# groups. All three need the entry to stay together.
+[transcribe-cpp.clarify]
+license = "MIT"
+
+[[transcribe-cpp.clarify.files]]
+path = "LICENSE"
+checksum = "86a53633b56f6b029d3cb42158bcc7aac0cdff898aceb13e83b93e368bbc4ac6"
+license = "MIT"
+
+# Same flakiness as minijinja above: CI sometimes split these three identical files into two
+# groups. All three need the entry to stay together.
+[transcribe-cpp-sys.clarify]
+license = "MIT"
+
+[[transcribe-cpp-sys.clarify.files]]
+path = "LICENSE"
+checksum = "86a53633b56f6b029d3cb42158bcc7aac0cdff898aceb13e83b93e368bbc4ac6"
+license = "MIT"
+
+# Same flakiness as minijinja above: CI sometimes split these three identical files into two
+# groups. All three need the entry to stay together.
+[transcribe-cpp-types.clarify]
+license = "MIT"
+
+[[transcribe-cpp-types.clarify.files]]
+path = "LICENSE"
+checksum = "86a53633b56f6b029d3cb42158bcc7aac0cdff898aceb13e83b93e368bbc4ac6"
+license = "MIT"
