@@ -18,7 +18,9 @@
 //!
 //! No AppKit in here: the tests drive it with `sh` scripts standing in for the child.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+#[cfg(target_os = "macos")]
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -422,6 +424,7 @@ impl Queue {
     }
 
     /// Forgets the waiting sessions. A running child carries on.
+    #[cfg(target_os = "macos")]
     pub fn forget_waiting(&mut self) {
         self.waiting.clear();
     }
@@ -442,6 +445,7 @@ impl Queue {
 
     /// Transcribe Now: one child for every session that lacks a transcript, which takes in the
     /// waiting ones. The caller has seen that nothing runs and that the write lock is free.
+    #[cfg(target_os = "macos")]
     pub fn start_all(&mut self, out: impl FnMut(Event)) {
         self.waiting.clear();
         self.start(Vec::new(), out);
